@@ -23,6 +23,8 @@ SAMPLE mode has a Sound Vault (idea taken from the Njohrr plugin): a shared fold
 Every file you load into a part is copied there automatically. Add files, search, rename, delete (press twice), RESCAN after
 dropping files in with your file manager, OPEN FOLDER, and load the selected file into the current part (button or double-click).
 
+**Drag & drop:** drop audio files onto a pad to load them into that part, or anywhere else in the window to add them to the vault.
+
 ## Known deviations from the hardware
 
 - Part parameters are global (plugin parameters), **not stored per pattern**; tempo, swing, effects and motion are per pattern.

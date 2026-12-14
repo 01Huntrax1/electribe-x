@@ -123,7 +123,7 @@ private:
 };
 }
 
-class ESXEditor : public juce::AudioProcessorEditor, private juce::Timer
+class ESXEditor : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
     explicit ESXEditor (ESXProcessor&);
@@ -131,6 +131,10 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+
+    // drag & drop: onto a pad = load into that part, anywhere else = add to the Sound Vault
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
 
     // used by the offline snapshot test
     void debugSetMode (int m) { setMode (m); }

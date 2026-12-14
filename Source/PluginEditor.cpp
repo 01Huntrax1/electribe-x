@@ -1245,3 +1245,39 @@ void ESXEditor::resized()
         }
     }
 }
+
+//==============================================================================
+bool ESXEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files) if (Vault::isAudioName (f)) return true;
+    return false;
+}
+
+void ESXEditor::filesDropped (const juce::StringArray& files, int x, int y)
+{
+    juce::Array<juce::File> audio;
+    for (auto& f : files) if (Vault::isAudioName (f)) audio.add (juce::File (f));
+    if (audio.isEmpty()) return;
+
+    const auto local = pads.getLocalPoint (this, juce::Point<int> (x, y));
+    if (pads.getLocalBounds().contains (local))
+    {
+        const int part = juce::jlimit (0, 3, local.y / juce::jmax (1, pads.getHeight() / 4)) * 4
+                       + juce::jlimit (0, 3, local.x / juce::jmax (1, pads.getWidth() / 4));
+        const auto type = partTypes[part];
+        if (type == Accent || type == AudioIn) return;
+        selectPart (part);
+        if (! proc.loadUserSample (part, audio.getFirst()))
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Load failed",
+                                                    "Could not read " + audio.getFirst().getFileName());
+    }
+    else
+    {
+        int n = 0;
+        for (auto& f : audio) if (Vault::add (f).existsAsFile()) ++n;
+        vaultStatus.setText ("ADDED " + juce::String (n) + " FILE(S)", juce::dontSendNotification);
+        if (mode != SampleMode) setMode (SampleMode);
+    }
+    vaultRescan();
+    refreshAll (true);
+}
