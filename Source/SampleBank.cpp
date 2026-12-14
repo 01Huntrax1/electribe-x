@@ -93,18 +93,35 @@ Buf hat (double decay, double len, double hpf, juce::Random& r)
     return b;
 }
 
-void normalise (Buf& b, float peakTarget = 0.9f)
+void normalise (Buf& b, bool fadeTail, float peakTarget = 0.9f)
 {
     float peak = 0.0f;
     for (float v : b) peak = std::max (peak, std::abs (v));
     if (peak > 1.0e-6f)
         for (auto& v : b) v *= peakTarget / peak;
-    const size_t fade = std::min<size_t> (64, b.size());
+    const size_t fade = fadeTail ? std::min<size_t> (64, b.size()) : 0;
     for (size_t i = 0; i < fade; ++i)
         b[b.size() - 1 - i] *= (float) i / (float) fade;
 }
 
 double saw (double phase01) { return 2.0 * (phase01 - std::floor (phase01 + 0.5)); }
+
+
+void place (Buf& dst, const Buf& src, size_t at, float gain = 1.0f)
+{
+    for (size_t i = 0; i < src.size() && at + i < dst.size(); ++i) dst[at + i] += src[i] * gain;
+}
+
+double midiHz (double note) { return 440.0 * std::pow (2.0, (note - 69.0) / 12.0); }
+
+/** Single-cycle based loop: exactly 26 cycles in 4410 samples (260 Hz, tuned up 11 cents by the keyboard part). */
+Buf cycleLoop (const std::function<double (double)>& wave)
+{
+    Buf b = mk (0.1);
+    for (size_t i = 0; i < b.size(); ++i)
+        b[i] = (float) wave (26.0 * (double) i / (double) b.size());
+    return b;
+}
 
 struct Entry { const char* name; std::function<Buf (juce::Random&)> gen; };
 
@@ -292,6 +309,55 @@ const std::vector<Entry>& table()
             Buf b = mk (0.05);
             for (size_t i = 0; i < b.size(); ++i) b[i] = (float) (noise (r) * std::exp (-((double) i / SR) / 0.004));
             return b; } },
+        { "Break 120", [] (juce::Random& r) {
+            Buf b = mk (2.0);
+            const size_t stepLen = (size_t) (SR * 0.125);
+            auto k = kick (240, 55, 0.025, 0.14, 0.45, 1.2, 0.3, r);
+            auto s = snare (190, 0.08, 0.14, 1800, 0.7, 0.4, r);
+            auto h = hat (0.03, 0.2, 7000, r);
+            auto ho = hat (0.15, 0.5, 6500, r);
+            for (int st : { 0, 6, 10 }) place (b, k, (size_t) st * stepLen, 1.0f);
+            for (int st : { 4, 12 }) place (b, s, (size_t) st * stepLen, 0.9f);
+            place (b, s, 15 * stepLen, 0.3f);
+            place (b, s, 7 * stepLen, 0.25f);
+            for (int st = 0; st < 16; st += 2) place (b, st == 14 ? ho : h, (size_t) st * stepLen, st % 4 == 0 ? 0.6f : 0.4f);
+            return b; } },
+        { "Chord Loop 120", [] (juce::Random&) {
+            static const double chords[4][3] = { { 57, 60, 64 }, { 53, 57, 60 }, { 48, 52, 55 }, { 55, 59, 62 } };
+            Buf b = mk (2.0); Svf lp;
+            for (size_t i = 0; i < b.size(); ++i)
+            {
+                const double t = (double) i / SR;
+                const int ci = std::min (3, (int) (t / 0.5));
+                const double lt = t - ci * 0.5;
+                const double env = std::min (lt / 0.01, 1.0) * (lt < 0.4 ? 1.0 : std::exp (-(lt - 0.4) / 0.03));
+                double s = 0.0;
+                for (double n : chords[ci]) s += saw (midiHz (n) * t) + saw (midiHz (n) * 1.005 * t);
+                b[i] = (float) (lp.run (s, 1800.0, 0.9, 0) * env);
+            }
+            return b; } },
+        { "Bass Loop 120", [] (juce::Random&) {
+            static const double notes[8] = { 33, 33, 36, 33, 29, 29, 31, 28 };
+            Buf b = mk (2.0); Svf lp;
+            for (size_t i = 0; i < b.size(); ++i)
+            {
+                const double t = (double) i / SR;
+                const int ni = std::min (7, (int) (t / 0.25));
+                const double lt = t - ni * 0.25;
+                const double env = std::min (lt / 0.005, 1.0) * std::exp (-lt / 0.18);
+                const double f = midiHz (notes[ni]);
+                const double s = saw (f * t) * 0.6 + std::sin (2 * PI * f * t) * 0.8;
+                b[i] = (float) (lp.run (s, 500.0 + 900.0 * std::exp (-lt / 0.08), 1.4, 0) * env);
+            }
+            return b; } },
+        { "Loop Saw", [] (juce::Random&) {
+            return cycleLoop ([] (double ph) { double s = 0; for (int h = 1; h <= 24; ++h) s += std::sin (2 * PI * h * ph) / h; return s * 0.6; }); } },
+        { "Loop Square", [] (juce::Random&) {
+            return cycleLoop ([] (double ph) { double s = 0; for (int h = 1; h <= 25; h += 2) s += std::sin (2 * PI * h * ph) / h; return s * 0.8; }); } },
+        { "Loop Organ", [] (juce::Random&) {
+            return cycleLoop ([] (double ph) {
+                return 0.5 * std::sin (2 * PI * ph) + 0.4 * std::sin (4 * PI * ph) + 0.3 * std::sin (6 * PI * ph)
+                     + 0.2 * std::sin (8 * PI * ph) + 0.15 * std::sin (12 * PI * ph) + 0.1 * std::sin (16 * PI * ph); }); } },
     };
     return t;
 }
@@ -317,9 +383,11 @@ std::unique_ptr<Sample> generate (int index)
     juce::Random rng (1234 + index);
     auto s = std::make_unique<Sample>();
     s->data = table()[(size_t) index].gen (rng);
-    normalise (s->data);
+    const bool isLoop = juce::String (table()[(size_t) index].name).contains ("Loop") || juce::String (table()[(size_t) index].name).startsWith ("Break");
+    normalise (s->data, ! isLoop);
     s->sampleRate = SR;
     s->name = table()[(size_t) index].name;
+    if (s->name.startsWith ("Loop ")) s->tuneCents = 11.03f;
     return s;
 }
 }

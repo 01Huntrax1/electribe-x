@@ -1,66 +1,42 @@
-# Electribe X
+# Electribe X – Korg electribe sx (ESX-1) style sampler/sequencer plugin
 
-A software take on the Korg electribe sx (ESX-1) sampler/sequencer, written in C++ with [JUCE](https://juce.com).
-Builds as a **VST3** plugin (plus **AU** on macOS) and a **Standalone** app. This is an independent, ESX-1-*style* instrument, not affiliated with Korg, and it contains no Korg firmware or samples.
+A VST3 / AU / Standalone instrument written in C++20 with JUCE 8, modelled on the Korg ESX-1.
+It is an independent re-creation for learning and music making, not affiliated with Korg.
 
 ## Features
 
-| Area | What is implemented |
-|---|---|
-| Parts | 16 sample parts, each with sample, pitch, start point, reverse, loop, attack, decay, level, pan, filter (LPF/HPF/BPF + resonance), LFO (pitch / cutoff / pan / level), drive, bit-crusher, delay + reverb sends, mute, solo and choke groups |
-| Sample bank | 32 built-in sounds synthesised at start-up (808/punch/hard kicks, snares, clap, hats, toms, percussion, bass, stab, pad, FM bell, FX); load your own WAV/AIFF/FLAC/MP3/OGG per part (mono down-mix, max 30 s) |
-| Sequencer | 64 patterns (banks A-D), 16 steps, per-pattern last step and resolution (1/8, 1/16, 1/32), swing 50-75 %, per-step velocity, gate, probability and ROLL (ratchet), **Active Step** masking, live recording from pads/MIDI, copy/paste/clear/random |
-| Motion sequencing | Record knob moves for level, pan, pitch, cutoff, resonance, decay and the two sends into per-pattern, per-part step lanes (MOTION REC, clear per lane with the `M` buttons) |
-| Song mode | 64-slot song chain with repeat counts; pattern changes are queued to the end of the current pattern |
-| Master FX | Tempo-synced ping-pong delay, reverb, 3-band EQ, compressor, drive, master level, soft-clip limiter |
-| Host integration | Host tempo + transport sync (toggle), all sound parameters automatable, notes C1-D#2 (36-51) trigger parts 1-16, program change selects pattern, full state recall including patterns, motion, song and user-sample paths |
+- **16 parts** like the ESX-1: Drum 1-5, Drum 6A/6B and 7A/7B (exclusive pairs), Slice, Stretch 1/2, Keyboard 1/2, Accent, Audio In.
+- **256 patterns** (A01-D64), 1-8 bars (up to 128 steps), last step 1-16, beat 16 / 32 / 8Tri / 16Tri, per-pattern tempo and swing.
+- **Step sequencer** with ROLL (2/3/4), tie, per-step gate (0.25-128 steps), trigger position (0-23 ticks), velocity, and **Accent** steps (strength = Accent part level).
+- **Part parameters**: pitch/glide, EG time, pan, level, start, amp EG (decay / non-decay), filter LPF/HPF/BPF/BPF+ with cutoff/reso/EG intensity, modulation (Saw/Squ/Tri/S&H/EG, BPM sync, dest Pitch/Cutoff/Amp/Pan), reverse, swing switch, mute/solo.
+- **Motion sequencing**: 24 lanes per pattern, SMOOTH or TRIG HOLD, including FX-edit lanes.
+- **3 effect processors x 16 types**, 4 chain modes, per-part FX select and send.
+- **Song mode**: 64 songs x 256 positions with repeat counts. Tube (valve) gain stage.
+- **Samples**: 38 built-in synthesized samples; load WAV/AIFF/FLAC/OGG/MP3 (mono down-mix, max 30 s); time slice (12/16/24/32) and stretch parts.
+- **Ribbon/arpeggiator** with 18 scales, host-sync or internal clock, optional individual output "Indiv 3/4".
+- **MIDI**: ch 1 -> Keyboard 1, ch 2 -> Keyboard 2, ch 10 (0 = omni) -> drum note map (editable in GLOBAL), program change selects pattern.
+- GUI modes: PATTERN, PART EDIT, STEP EDIT, SONG, SAMPLE, GLOBAL.
 
-## Using it
+## Known deviations from the hardware
 
-* **Pads (left)**: click to select *and* audition a part (click lower on the pad = louder). Right-click (or Cmd/Ctrl-click) a pad to mute it.
-* **Step row (bottom)**: left-click toggles a step for the selected part; right-click selects a step for editing (VEL / GATE / PROB / ROLL). Switch to **ACTIVE STEP** to mute/unmute steps without erasing them.
-* **PLAY** uses the internal clock; with **HOST SYNC** on, a playing host takes over tempo and position.
-* **REC** records pad/MIDI hits into the running pattern; **MOTION REC** records knob moves per step.
-* **SONG** (top bar) plays the chain built on the SONG page.
+- Part parameters are global (plugin parameters), **not stored per pattern**; tempo, swing, effects and motion are per pattern.
+- No MIDI clock output, stereo samples are down-mixed, no sample recording/resampling, no Audio In sampling.
+- Default drum note numbers were chosen by hand (6A=45, 6B=47, 7A=48, 7B=50) and may differ from the manual; edit them in GLOBAL.
+- Effects are my own implementations, not Korg's algorithms.
 
-## Building
+## Build
 
-Requirements: CMake 3.22+, a C++20 compiler, and the usual JUCE platform dependencies
-(Linux: `libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev`).
-
-```bash
-# fetches JUCE 8.0.8 automatically
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release -j
-
-# or use a local JUCE checkout
-cmake -B build -DESX_JUCE_PATH=/path/to/JUCE
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DESX_JUCE_PATH=/path/to/JUCE   # or let CMake fetch JUCE
+cmake --build build
 ```
+Artefacts are in `build/ElectribeX_artefacts/Release/`. Linux needs the usual JUCE dev packages (ALSA, X11, freetype, ...).
 
-Artefacts end up in `build/ElectribeX_artefacts/Release/`.
+## Tests
 
-### Offline test
-
-```bash
-cmake -B build-test -DESX_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build-test --target ESXRenderTest -j
-./build-test/ESXRenderTest_artefacts/Release/ESXRenderTest            # engine smoke test, writes esx_demo.wav
-./build-test/ESXRenderTest_artefacts/Release/ESXRenderTest --snapshot ui.png [0|1|2]   # render the editor to a PNG
+```sh
+cmake -B build-test -G Ninja -DCMAKE_BUILD_TYPE=Release -DESX_BUILD_TESTS=ON
+cmake --build build-test --target ESXRenderTest
+(cd /tmp && /path/to/build-test/ESXRenderTest_artefacts/Release/ESXRenderTest)
 ```
-
-## Layout
-
-```
-Source/Parameters.h      parameter IDs, ranges, layout
-Source/Pattern.h         lock-free pattern / motion data
-Source/SampleBank.*      built-in synthesised samples
-Source/Part.h            voice + part DSP
-Source/MasterFX.h        delay, reverb, EQ, compressor
-Source/PluginProcessor.* sequencer clock, engine, state
-Source/PluginEditor.*    GUI
-tests/RenderTest.cpp     offline test / UI snapshot
-```
-
-## Not (yet) implemented
-
-Individual/aux outputs, stereo samples (they are summed to mono), per-part insert FX types beyond drive/crush, MIDI clock out, Korg `.esxpat`/`.esxsample` import.
+Headless engine test (18 checks). With `-DESX_TEST_EDITOR=ON`, `ESXRenderTest --snapshot out.png <mode 0-5>` renders the GUI (run under `xvfb-run`).

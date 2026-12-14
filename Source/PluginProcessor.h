@@ -6,7 +6,7 @@
 #include "Parameters.h"
 #include "Pattern.h"
 #include "Part.h"
-#include "MasterFX.h"
+#include "Fx.h"
 
 class ESXProcessor : public juce::AudioProcessor,
                      private juce::AudioProcessorValueTreeState::Listener
@@ -44,52 +44,71 @@ public:
     std::atomic<bool> isPlaying        { false };
     std::atomic<bool> recording        { false };
     std::atomic<bool> motionRec        { false };
+    std::atomic<bool> motionTrigHold   { false };   // MOTION SEQ mode used for newly recorded lanes
     std::atomic<bool> songMode         { false };
-    std::atomic<int>  displayStep      { -1 };
+    std::atomic<int>  currentSong      { 0 };
+    std::atomic<int>  displayStep      { -1 };      // step inside the pattern (0..127)
     std::atomic<int>  songPosDisplay   { 0 };
     std::atomic<float> meterL { 0.0f }, meterR { 0.0f };
     std::atomic<double> currentBpm { 120.0 };
     std::atomic<float> partFlash[esx::NumParts];
 
-    std::atomic<int> songPattern[esx::NumSongSlots];
-    std::atomic<int> songRepeat[esx::NumSongSlots];
-    std::atomic<int> songLen { 0 };
+    // songs: up to 256 positions each
+    std::atomic<int> songPattern[esx::NumSongs][esx::SongLen];
+    std::atomic<int> songRepeat[esx::NumSongs][esx::SongLen];
+    std::atomic<int> songLen[esx::NumSongs];
+
+    // MIDI configuration
+    std::atomic<int> noteMap[esx::NumParts];
+    std::atomic<int> midiChKb1 { 1 }, midiChKb2 { 2 }, midiChDrum { 10 };   // drum channel 0 = omni
+
+    // arpeggiator (keyboard parts, driven by the on-screen ribbon)
+    std::atomic<bool>  arpHeld  { false };
+    std::atomic<int>   arpPart  { 12 };
+    std::atomic<int>   arpScale { 1 };
+    std::atomic<int>   arpRange { 2 };      // octaves 1..3
+    std::atomic<float> arpGate  { 0.6f };   // 0..1 of a 1/16 note
+    std::atomic<int>   arpRoot  { 60 };
 
     // ---- actions
-    void triggerPad (int part, float velocity, bool on);
+    void triggerPad (int part, float velocity, bool on, int note = -1);
     void requestPattern (int index);
     void togglePlay();
-    void songInsert (int slot);
-    void songDelete (int slot);
-    void songClear();
+    void songInsert (int song, int slot, int pattern);
+    void songDelete (int song, int slot);
+    void songClear (int song);
+    void recordFxMotion (int fx, int ab, int value);
 
     bool loadUserSample (int part, const juce::File& file);
     void selectBuiltinSample (int part, int index);
+    void normaliseSample (int part);
     juce::String getPartSampleName (int part) const;
     bool partHasUserSample (int part) const { return hasUser[(size_t) part].load(); }
+    float getPartSampleSeconds (int part) const;
 
     void loadDemoPattern();
 
 private:
     struct PartPtrs
     {
-        std::atomic<float> *level, *pan, *pitch, *start, *cutoff, *reso, *ftype, *attack, *decay, *rev, *loop,
-                           *lfoRate, *lfoDepth, *lfoDest, *drive, *crush, *dsend, *rsend, *mute, *solo, *choke;
-        std::atomic<float>* motion[esx::NumMotion];
+        std::atomic<float>* m[esx::NumMParams];
+        std::atomic<float> *ampEg, *roll, *rollType, *fxSel, *fxSend, *reverse, *out, *accentSw, *swingSw, *mute, *solo,
+                           *modType, *modDest, *modSync, *fType, *stretchStep, *sliceN;
     };
 
     void parameterChanged (const juce::String& id, float newValue) override;
     void handleMidi (const juce::MidiMessage&);
-    void handlePad (int part, float vel, bool on);
-    void triggerPart (int p, float vel, int gateSamples);
+    void handlePad (int part, float vel, bool on, int note);
+    void firePart (int p, float vel, int gateSamples, int note, bool tie, int step);
     void refreshTargets (int p);
     void onStep();
     void patternWrap();
     void startClock (bool followHost, double hostStepPos);
     void resyncClock (double hostStepPos);
-    void recordStep (int part, int vel);
-    double swingOffset (int64_t n) const { return (n & 1) ? (2.0 * swing - 1.0) : 0.0; }
+    void recordStep (int part, int vel, int note);
     void updateStepRate();
+    void applyLanes (int step);
+    void arpTick (double stepLen);
 
     // samples
     std::vector<std::unique_ptr<esx::Sample>> builtin;
@@ -101,31 +120,35 @@ private:
 
     // params
     PartPtrs ptrs[esx::NumParts];
-    juce::NormalisableRange<float> motionRange[esx::NumMotion];
-    std::atomic<float> lastNorm[esx::NumParts][esx::NumMotion];
-    std::atomic<float> *tempoP, *swingP, *masterP, *hostSyncP, *dlyTimeP, *dlyFbP, *dlyRetP,
-                       *rvbSizeP, *rvbDampP, *rvbRetP, *eqLowP, *eqMidP, *eqHighP, *compP, *driveP;
+    std::atomic<float> *hostSyncP, *masterP, *tubeP;
+    std::atomic<float> lastNorm[esx::NumParts][esx::NumMParams];
 
     // engine
     double sr = 44100.0;
     esx::Part parts[esx::NumParts];
-    float target[esx::NumParts][esx::NumMotion] = {};
+    float target[esx::NumParts][esx::NumMParams] = {};
+    float laneVal[esx::NumParts][esx::NumMParams] = {};
+    int laneKind[esx::NumParts][esx::NumMParams] = {};     // 0 none, 1 smooth, 2 trig hold
+    float fxLaneVal[esx::NumFx][2] = {};
+    bool fxLaneOn[esx::NumFx][2] = {};
     int partStep[esx::NumParts] = {};
     bool audible[esx::NumParts] = {};
-    int chokeCache[esx::NumParts] = {};
     float smCoef = 0.01f;
-    juce::AudioBuffer<float> delayBus, rvbBus;
-    esx::MasterFX master;
+    juce::AudioBuffer<float> fxBus[esx::NumFx], inBuf;
+    esx::FxUnit fx[esx::NumFx];
     juce::Random rng;
+    float tubeState = 0.0f;
+    double arpTimer = 0.0;
+    int arpIndex = 0;
 
     // pad events from the GUI
-    struct PadEvent { int part; float vel; bool on; };
+    struct PadEvent { int part; float vel; bool on; int note; };
     juce::AbstractFifo padFifo { 64 };
     PadEvent padEvents[64];
 
     // clock
-    bool wasRunning = false, followingHost = false;
-    double stepPos = 0.0, nextEventPos = 0.0, stepsPerSample = 0.0, stepLenSamples = 6000.0, swing = 0.5, bpm = 120.0;
+    bool wasRunning = false;
+    double stepPos = 0.0, nextEventPos = 0.0, stepsPerSample = 0.0, stepLenSamples = 6000.0, bpm = 120.0;
     int64_t linCount = 0;
     int stepInPattern = 0, lastTrigStep = 0;
     double lastTrigPos = 0.0;

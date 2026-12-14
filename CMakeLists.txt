@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # JUCE: use a local checkout with -DESX_JUCE_PATH=/path/to/JUCE, otherwise fetch it.
 set(ESX_JUCE_PATH "" CACHE PATH "Path to a local JUCE checkout")
 option(ESX_BUILD_TESTS "Build the offline render test (console app)" OFF)
+option(ESX_TEST_EDITOR "Also compile the editor into the test app (enables --snapshot)" OFF)
 
 if(ESX_JUCE_PATH)
     add_subdirectory(${ESX_JUCE_PATH} JUCE EXCLUDE_FROM_ALL)
@@ -55,7 +56,13 @@ target_link_libraries(ElectribeX
 
 if(ESX_BUILD_TESTS)
     juce_add_console_app(ESXRenderTest PRODUCT_NAME "ESXRenderTest")
-    target_sources(ESXRenderTest PRIVATE tests/RenderTest.cpp ${ESX_CORE_SOURCES} Source/PluginEditor.cpp)
+    target_sources(ESXRenderTest PRIVATE tests/RenderTest.cpp ${ESX_CORE_SOURCES})
+    if(ESX_TEST_EDITOR)
+        target_sources(ESXRenderTest PRIVATE Source/PluginEditor.cpp)
+        target_compile_definitions(ESXRenderTest PRIVATE ESX_TEST_EDITOR=1)
+    else()
+        target_compile_definitions(ESXRenderTest PRIVATE ESX_NO_EDITOR=1)
+    endif()
     target_compile_definitions(ESXRenderTest PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(ESXRenderTest PRIVATE juce::juce_audio_utils

@@ -11,6 +11,7 @@ struct Sample
     std::vector<float> data;
     double sampleRate = 44100.0;
     juce::String name;
+    float tuneCents = 0.0f;   // applied by keyboard parts so the loop sits exactly on C3
 };
 
 namespace SampleBank
@@ -20,6 +21,6 @@ namespace SampleBank
     std::unique_ptr<Sample> generate (int index);
 
     /** Default sample per part (index into names()). */
-    inline constexpr int defaultSample[16] = { 1, 0, 3, 6, 8, 9, 11, 13, 14, 7, 16, 17, 20, 21, 23, 29 };
+    inline constexpr int defaultSample[16] = { 1, 0, 3, 6, 7, 8, 9, 11, 13, 32, 33, 34, 35, 37, 0, 0 };
 }
 }

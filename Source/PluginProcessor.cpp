@@ -5,9 +5,25 @@
 
 using namespace esx;
 
+namespace
+{
+const std::vector<std::vector<int>>& scaleTable()
+{
+    static const std::vector<std::vector<int>> t = {
+        { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }, { 0, 2, 4, 5, 7, 9, 11 }, { 0, 2, 3, 5, 7, 9, 10 }, { 0, 1, 3, 5, 7, 8, 10 },
+        { 0, 2, 4, 6, 7, 9, 11 }, { 0, 2, 4, 5, 7, 9, 10 }, { 0, 2, 3, 5, 7, 8, 10 }, { 0, 1, 3, 5, 6, 8, 10 },
+        { 0, 2, 3, 5, 7, 8, 11 }, { 0, 2, 3, 5, 7, 9, 11 }, { 0, 2, 4, 7, 9 }, { 0, 3, 5, 7, 10 }, { 0, 3, 5, 6, 7, 10 },
+        { 0, 2, 4, 6, 8, 10 }, { 0, 2, 3, 5, 6, 8, 9, 11 }, { 0, 1, 5, 7, 8 }, { 0, 2, 4, 5, 6, 8, 10 }, { 0 } };
+    return t;
+}
+}
+
 //==============================================================================
 ESXProcessor::ESXProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Main", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Audio In", juce::AudioChannelSet::stereo(), false)
+                          .withOutput ("Main", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Indiv 3/4", juce::AudioChannelSet::stereo(), false)),
       apvts (*this, nullptr, "ESX", createLayout()),
       bank (new Pattern[NumPatterns])
 {
@@ -19,48 +35,36 @@ ESXProcessor::ESXProcessor()
     for (int p = 0; p < NumParts; ++p)
     {
         auto& q = ptrs[p];
-        q.level = get (pid (p, "level"));   q.pan = get (pid (p, "pan"));       q.pitch = get (pid (p, "pitch"));
-        q.start = get (pid (p, "start"));   q.cutoff = get (pid (p, "cutoff")); q.reso = get (pid (p, "reso"));
-        q.ftype = get (pid (p, "ftype"));   q.attack = get (pid (p, "attack")); q.decay = get (pid (p, "decay"));
-        q.rev = get (pid (p, "rev"));       q.loop = get (pid (p, "loop"));     q.lfoRate = get (pid (p, "lfo_rate"));
-        q.lfoDepth = get (pid (p, "lfo_depth")); q.lfoDest = get (pid (p, "lfo_dest"));
-        q.drive = get (pid (p, "drive"));   q.crush = get (pid (p, "crush"));
-        q.dsend = get (pid (p, "dsend"));   q.rsend = get (pid (p, "rsend"));
-        q.mute = get (pid (p, "mute"));     q.solo = get (pid (p, "solo"));     q.choke = get (pid (p, "choke"));
-        q.motion[MLevel] = q.level;   q.motion[MPan] = q.pan;       q.motion[MPitch] = q.pitch;
-        q.motion[MCutoff] = q.cutoff; q.motion[MReso] = q.reso;     q.motion[MDecay] = q.decay;
-        q.motion[MDelaySend] = q.dsend; q.motion[MReverbSend] = q.rsend;
+        for (int m = 0; m < NumMParams; ++m) q.m[m] = get (pid (p, mKeys[m]));
+        q.ampEg = get (pid (p, "amp_eg"));     q.roll = get (pid (p, "roll"));       q.rollType = get (pid (p, "roll_type"));
+        q.fxSel = get (pid (p, "fx_sel"));     q.fxSend = get (pid (p, "fx_send"));  q.reverse = get (pid (p, "reverse"));
+        q.out = get (pid (p, "out"));          q.accentSw = get (pid (p, "accent_sw")); q.swingSw = get (pid (p, "swing_sw"));
+        q.mute = get (pid (p, "mute"));        q.solo = get (pid (p, "solo"));       q.modType = get (pid (p, "mod_type"));
+        q.modDest = get (pid (p, "mod_dest")); q.modSync = get (pid (p, "mod_sync")); q.fType = get (pid (p, "f_type"));
+        q.stretchStep = get (pid (p, "stretch_step")); q.sliceN = get (pid (p, "slice_n"));
 
         const int sampleIdx = (int) *get (pid (p, "sample"));
         activeSample[p].store (builtin[(size_t) juce::jlimit (0, (int) builtin.size() - 1, sampleIdx)].get());
         hasUser[(size_t) p].store (false);
         partFlash[p].store (0.0f);
-        for (int m = 0; m < NumMotion; ++m)
-            lastNorm[p][m].store (0.5f);
+        noteMap[p].store (defaultNote[p]);
 
-        apvts.addParameterListener (pid (p, "sample"), this);
-        for (int m = 0; m < NumMotion; ++m)
-            apvts.addParameterListener (pid (p, motionKeys[m]), this);
-    }
-    for (int m = 0; m < NumMotion; ++m)
-        motionRange[m] = apvts.getParameter (pid (0, motionKeys[m]))->getNormalisableRange();
-
-    tempoP = get ("tempo");   swingP = get ("swing");   masterP = get ("master"); hostSyncP = get ("hostsync");
-    dlyTimeP = get ("dly_time"); dlyFbP = get ("dly_fb"); dlyRetP = get ("dly_ret");
-    rvbSizeP = get ("rvb_size"); rvbDampP = get ("rvb_damp"); rvbRetP = get ("rvb_ret");
-    eqLowP = get ("eq_low"); eqMidP = get ("eq_mid"); eqHighP = get ("eq_high");
-    compP = get ("comp");    driveP = get ("mdrive");
-
-    for (int i = 0; i < NumSongSlots; ++i) { songPattern[i].store (0); songRepeat[i].store (1); }
-
-    for (int p = 0; p < NumParts; ++p)
-        for (int m = 0; m < NumMotion; ++m)
+        for (int m = 0; m < NumMParams; ++m)
         {
-            const float v = ptrs[p].motion[m]->load();
-            lastNorm[p][m].store (motionRange[m].convertTo0to1 (v));
-            target[p][m] = v;
-            parts[p].sm[m] = v;
+            lastNorm[p][m].store ((mDef[m] - mLo[m]) / (mHi[m] - mLo[m]));
+            target[p][m] = parts[p].sm[m] = q.m[m]->load();
+            apvts.addParameterListener (pid (p, mKeys[m]), this);
         }
+        apvts.addParameterListener (pid (p, "sample"), this);
+    }
+
+    hostSyncP = get ("hostsync"); masterP = get ("master"); tubeP = get ("tube");
+
+    for (int s = 0; s < NumSongs; ++s)
+    {
+        songLen[s].store (0);
+        for (int i = 0; i < SongLen; ++i) { songPattern[s][i].store (0); songRepeat[s][i].store (1); }
+    }
 
     loadDemoPattern();
 }
@@ -70,12 +74,11 @@ ESXProcessor::~ESXProcessor()
     for (int p = 0; p < NumParts; ++p)
     {
         apvts.removeParameterListener (pid (p, "sample"), this);
-        for (int m = 0; m < NumMotion; ++m)
-            apvts.removeParameterListener (pid (p, motionKeys[m]), this);
+        for (int m = 0; m < NumMParams; ++m)
+            apvts.removeParameterListener (pid (p, mKeys[m]), this);
     }
 }
 
-//==============================================================================
 bool ESXProcessor::hasEditor() const
 {
 #ifdef ESX_NO_EDITOR
@@ -96,32 +99,34 @@ juce::AudioProcessorEditor* ESXProcessor::createEditor()
 
 bool ESXProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo()) return false;
+    for (int i = 1; i < layouts.outputBuses.size(); ++i)
+        if (! layouts.outputBuses[i].isDisabled() && layouts.outputBuses[i] != juce::AudioChannelSet::stereo()) return false;
+    for (int i = 0; i < layouts.inputBuses.size(); ++i)
+        if (! layouts.inputBuses[i].isDisabled() && layouts.inputBuses[i] != juce::AudioChannelSet::stereo()) return false;
+    return true;
 }
 
 void ESXProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sr = sampleRate;
     smCoef = 1.0f - std::exp (-1.0f / (0.004f * (float) sr));
-    delayBus.setSize (2, juce::jmax (samplesPerBlock, 64));
-    rvbBus.setSize (2, juce::jmax (samplesPerBlock, 64));
-    master.prepare (sr);
-    for (auto& p : parts)
-    {
-        p.cur.active = p.old.active = false;
-        p.rollRemaining = 0;
-    }
+    const int n = juce::jmax (samplesPerBlock, 64);
+    for (auto& b : fxBus) b.setSize (2, n);
+    inBuf.setSize (2, n);
+    for (auto& f : fx) f.prepare (sr);
+    for (auto& p : parts) { p.cur.active = p.old.active = false; p.rollRemaining = 0; p.pending.valid = false; }
     wasRunning = false;
     isPlaying.store (false);
-    bpm = *tempoP;
+    bpm = bank[(size_t) currentPattern.load()].tempoX10.load() / 10.0;
     updateStepRate();
 }
 
 //==============================================================================
 void ESXProcessor::updateStepRate()
 {
-    const int res = juce::jlimit (0, 2, bank[(size_t) currentPattern.load()].resolution.load());
-    const double spb = resolutionStepsPerBeat[res];
+    const auto& pat = bank[(size_t) currentPattern.load()];
+    const double spb = beatStepsPerBeat[juce::jlimit (0, 3, pat.beat.load())];
     stepsPerSample = bpm / 60.0 / sr * spb;
     stepLenSamples = sr * 60.0 / bpm / spb;
 }
@@ -135,49 +140,70 @@ void ESXProcessor::requestPattern (int index)
 
 void ESXProcessor::togglePlay() { internalPlay.store (! internalPlay.load()); }
 
-void ESXProcessor::triggerPad (int part, float velocity, bool on)
+void ESXProcessor::triggerPad (int part, float velocity, bool on, int note)
 {
     const auto scope = padFifo.write (1);
-    scope.forEach ([&] (int i) { padEvents[i] = { part, velocity, on }; });
+    scope.forEach ([&] (int i) { padEvents[i] = { part, velocity, on, note }; });
 }
 
-void ESXProcessor::songInsert (int slot)
+void ESXProcessor::songInsert (int song, int slot, int pattern)
 {
-    const int len = songLen.load();
-    if (len >= NumSongSlots) return;
+    song = juce::jlimit (0, NumSongs - 1, song);
+    const int len = songLen[song].load();
+    if (len >= SongLen) return;
     slot = juce::jlimit (0, len, slot);
     for (int i = len; i > slot; --i)
     {
-        songPattern[i].store (songPattern[i - 1].load());
-        songRepeat[i].store (songRepeat[i - 1].load());
+        songPattern[song][i].store (songPattern[song][i - 1].load());
+        songRepeat[song][i].store (songRepeat[song][i - 1].load());
     }
-    songPattern[slot].store (currentPattern.load());
-    songRepeat[slot].store (1);
-    songLen.store (len + 1);
+    songPattern[song][slot].store (juce::jlimit (0, NumPatterns - 1, pattern));
+    songRepeat[song][slot].store (1);
+    songLen[song].store (len + 1);
 }
 
-void ESXProcessor::songDelete (int slot)
+void ESXProcessor::songDelete (int song, int slot)
 {
-    const int len = songLen.load();
+    song = juce::jlimit (0, NumSongs - 1, song);
+    const int len = songLen[song].load();
     if (slot < 0 || slot >= len) return;
     for (int i = slot; i < len - 1; ++i)
     {
-        songPattern[i].store (songPattern[i + 1].load());
-        songRepeat[i].store (songRepeat[i + 1].load());
+        songPattern[song][i].store (songPattern[song][i + 1].load());
+        songRepeat[song][i].store (songRepeat[song][i + 1].load());
     }
-    songLen.store (len - 1);
+    songLen[song].store (len - 1);
 }
 
-void ESXProcessor::songClear() { songLen.store (0); }
+void ESXProcessor::songClear (int song) { songLen[juce::jlimit (0, NumSongs - 1, song)].store (0); }
+
+void ESXProcessor::recordFxMotion (int fx_, int ab, int value)
+{
+    const int step = displayStep.load();
+    if (! motionRec.load() || ! isPlaying.load() || step < 0) return;
+    auto& pat = bank[(size_t) currentPattern.load()];
+    const int param = fx_ * 2 + ab;
+    const float prev = (float) (ab == 0 ? pat.fxA[fx_].load() : pat.fxB[fx_].load()) / 127.0f;
+    const int lane = pat.findOrCreateLane (FxLanePart, param, false, prev);
+    if (lane >= 0) pat.lanes[lane].v[step].store ((float) value / 127.0f);
+}
 
 //==============================================================================
 // Samples
 juce::String ESXProcessor::getPartSampleName (int part) const
 {
+    if (partTypes[part] == AudioIn) return "AUDIO IN";
+    if (partTypes[part] == Accent) return "ACCENT";
     if (hasUser[(size_t) part].load()) return userName[part];
-    const int idx = juce::jlimit (0, (int) builtin.size() - 1,
-                                  (int) apvts.getRawParameterValue (pid (part, "sample"))->load());
+    const int idx = juce::jlimit (0, (int) builtin.size() - 1, (int) apvts.getRawParameterValue (pid (part, "sample"))->load());
     return builtin[(size_t) idx]->name;
+}
+
+float ESXProcessor::getPartSampleSeconds (int part) const
+{
+    if (auto* s = activeSample[part].load())
+        return (float) ((double) s->data.size() / s->sampleRate);
+    return 0.0f;
 }
 
 void ESXProcessor::selectBuiltinSample (int part, int index)
@@ -204,8 +230,6 @@ bool ESXProcessor::loadUserSample (int part, const juce::File& file)
     for (int c = 0; c < chans; ++c)
         for (int i = 0; i < len; ++i)
             s->data[(size_t) i] += tmp.getSample (c, i) / (float) chans;
-    const int fade = juce::jmin (64, len);
-    for (int i = 0; i < fade; ++i) s->data[(size_t) (len - 1 - i)] *= (float) i / (float) fade;
     s->sampleRate = reader->sampleRate;
     s->name = file.getFileNameWithoutExtension();
 
@@ -219,6 +243,30 @@ bool ESXProcessor::loadUserSample (int part, const juce::File& file)
     hasUser[(size_t) part].store (true);
     activeSample[part].store (raw);
     return true;
+}
+
+/** Sample edit: normalise a copy of the active sample so the original (possibly shared) data stays untouched. */
+void ESXProcessor::normaliseSample (int part)
+{
+    const Sample* src = activeSample[part].load();
+    if (src == nullptr) return;
+    auto s = std::make_unique<Sample> (*src);
+    float peak = 0.0f;
+    for (float v : s->data) peak = juce::jmax (peak, std::abs (v));
+    if (peak < 1.0e-6f) return;
+    for (auto& v : s->data) v *= 0.98f / peak;
+    const Sample* raw = s.get();
+    {
+        const juce::ScopedLock sl (userLock);
+        userSamples.push_back (std::move (s));
+    }
+    if (! hasUser[(size_t) part].load())
+    {
+        userName[part] = src->name + " (norm)";
+        userPath[part] = {};
+        hasUser[(size_t) part].store (true);
+    }
+    activeSample[part].store (raw);
 }
 
 //==============================================================================
@@ -238,20 +286,16 @@ void ESXProcessor::parameterChanged (const juce::String& id, float newValue)
         return;
     }
 
-    for (int m = 0; m < NumMotion; ++m)
+    for (int m = 0; m < NumMParams; ++m)
     {
-        if (key != motionKeys[m]) continue;
-        const float norm = motionRange[m].convertTo0to1 (newValue);
-        const int s = displayStep.load();
-        if (motionRec.load() && isPlaying.load() && s >= 0)
+        if (key != mKeys[m]) continue;
+        const float norm = (newValue - mLo[m]) / (mHi[m] - mLo[m]);
+        const int step = displayStep.load();
+        if (motionRec.load() && isPlaying.load() && step >= 0)
         {
-            auto& pp = bank[(size_t) currentPattern.load()].parts[part];
-            if ((pp.motionOn.load() & (1u << m)) == 0)
-            {
-                for (int i = 0; i < NumSteps; ++i) pp.motion[m][i].store (lastNorm[part][m].load());
-                pp.motionOn.fetch_or (1u << m);
-            }
-            pp.motion[m][s].store (norm);
+            auto& pat = bank[(size_t) currentPattern.load()];
+            const int lane = pat.findOrCreateLane (part, m, motionTrigHold.load(), lastNorm[part][m].load());
+            if (lane >= 0) pat.lanes[lane].v[step].store (norm);
         }
         lastNorm[part][m].store (norm);
         return;
@@ -259,75 +303,171 @@ void ESXProcessor::parameterChanged (const juce::String& id, float newValue)
 }
 
 //==============================================================================
+void ESXProcessor::applyLanes (int step)
+{
+    for (auto& r : laneKind) for (auto& k : r) k = 0;
+    for (auto& r : fxLaneOn) for (auto& k : r) k = false;
+    auto& pat = bank[(size_t) currentPattern.load()];
+    for (auto& l : pat.lanes)
+    {
+        const int part = l.part.load(), param = l.param.load();
+        if (part < 0) continue;
+        const float v = l.v[step].load();
+        if (part < NumParts && param >= 0 && param < NumMParams)
+        {
+            laneKind[part][param] = l.trigHold.load() ? 2 : 1;
+            laneVal[part][param] = mLo[param] + (mHi[param] - mLo[param]) * v;
+        }
+        else if (part == FxLanePart && param >= 0 && param < NumFx * 2)
+        {
+            fxLaneVal[param / 2][param % 2] = v * 127.0f;
+            fxLaneOn[param / 2][param % 2] = true;
+        }
+    }
+}
+
 void ESXProcessor::refreshTargets (int p)
 {
-    auto& pp = bank[(size_t) currentPattern.load()].parts[p];
-    const uint32_t mo = pp.motionOn.load();
     const bool run = isPlaying.load();
-    for (int m = 0; m < NumMotion; ++m)
+    for (int m = 0; m < NumMParams; ++m)
     {
-        float v = ptrs[p].motion[m]->load();
-        if (run && (mo & (1u << m)))
-            v = motionRange[m].convertFrom0to1 (pp.motion[m][partStep[p]].load());
+        float v = ptrs[p].m[m]->load();
+        if (run)
+        {
+            if (laneKind[p][m] == 1) v = laneVal[p][m];
+            else if (laneKind[p][m] == 2 && (parts[p].holdValid & (1u << m))) v = parts[p].held[m];
+        }
         target[p][m] = v;
     }
 }
 
-void ESXProcessor::triggerPart (int p, float vel, int gateSamples)
+void ESXProcessor::firePart (int p, float vel, int gateSamples, int note, bool tie, int step)
 {
+    const auto type = partTypes[p];
+    if (type == Accent || type == AudioIn || ! audible[p]) return;
     const Sample* s = activeSample[p].load();
-    if (s == nullptr || s->data.size() < 8 || ! audible[p]) return;
+    if (s == nullptr || s->data.size() < 8) return;
 
     auto& q = ptrs[p];
     auto& P = parts[p];
+    juce::ignoreUnused (step);
 
-    const int g = (int) q.choke->load();
-    if (g > 0)
-        for (int o = 0; o < NumParts; ++o)
-            if (o != p && (int) ptrs[o].choke->load() == g)
-                parts[o].cur.release();
+    if (const int ex = exclusivePartner[p]; ex >= 0) parts[ex].cur.release();
 
+    for (int m = 0; m < NumMParams; ++m)
+        if (laneKind[p][m] == 2)
+        {
+            P.held[m] = laneVal[p][m];
+            P.holdValid |= 1u << m;
+            target[p][m] = P.held[m];
+        }
     if (! P.cur.active && ! P.old.active)
-        for (int m = 0; m < NumMotion; ++m) P.sm[m] = target[p][m];
+        for (int m = 0; m < NumMParams; ++m) P.sm[m] = target[p][m];
+
+    const int n = (int) s->data.size();
+    const double startFrac = juce::jlimit (0.0f, 0.9f, target[p][MStart] / 127.0f * 0.9f);
+
+    Voice::StartArgs a;
+    a.s = s; a.vel = vel; a.sr = sr;
+    a.decayEg = (int) q.ampEg->load() == 0;
+    a.egSeconds = egTimeSeconds (target[p][MEgTime]);
+    a.gateSamples = gateSamples;
+    a.regionStart = std::floor (startFrac * (double) (n - 4));
+    a.regionEnd = (double) (n - 1);
+
+    switch (type)
+    {
+        case Drum:
+            a.reverse = q.reverse->load() > 0.5f;
+            break;
+        case Slice:
+        {
+            const int cnt = sliceCountValues[juce::jlimit (0, 3, (int) q.sliceN->load())];
+            const int idx = ((note - 36) % cnt + cnt) % cnt;
+            a.regionStart = std::floor ((double) idx * (double) n / cnt);
+            a.regionEnd = std::floor ((double) (idx + 1) * (double) n / cnt) - 1.0;
+            a.reverse = q.reverse->load() > 0.5f;
+            break;
+        }
+        case Stretch:
+        {
+            a.stretch = true;
+            a.loop = true;
+            const double steps = juce::jmax (1.0f, q.stretchStep->load());
+            a.stretchInc = (double) n / (steps * stepLenSamples);
+            break;
+        }
+        case Keyboard:
+        {
+            a.loop = true;
+            P.note = note;
+            const float glide = juce::jmax (0.0f, target[p][MPitch]) / 63.0f;
+            if (P.cur.active && ! P.cur.releasing && glide > 0.02f)
+            {
+                P.targetNote = (float) (note - 60);    // legato: glide to the new note
+                P.cur.gateRemaining = gateSamples;
+                return;
+            }
+            P.noteSemis = P.targetNote = (float) (note - 60);
+            break;
+        }
+        default: break;
+    }
+
+    if (tie && P.cur.active)
+    {
+        P.cur.gateRemaining = gateSamples;
+        P.cur.releasing = false;
+        return;
+    }
 
     if (P.cur.active) { P.old = P.cur; P.old.startFade (sr); }
-    P.cur.start (s, vel, q.rev->load() > 0.5f, q.start->load(), q.loop->load() > 0.5f,
-                 q.attack->load(), target[p][MDecay], gateSamples, sr);
+    P.cur.start (a);
 }
 
-void ESXProcessor::handlePad (int part, float vel, bool on)
+void ESXProcessor::handlePad (int part, float vel, bool on, int note)
 {
     if (part < 0 || part >= NumParts) return;
     if (on)
     {
-        triggerPart (part, juce::jlimit (0.05f, 1.0f, vel), -1);
+        if (note < 0) note = part == 12 || part == 13 ? 60 : defaultNote[part];
+        firePart (part, juce::jlimit (0.05f, 1.0f, vel), -1, note, false, 0);
         partFlash[part].store (1.0f);
-        if (recording.load()) recordStep (part, juce::jlimit (1, 127, (int) (vel * 127.0f)));
+        if (recording.load()) recordStep (part, juce::jlimit (1, 127, (int) (vel * 127.0f)), note);
     }
-    else if (ptrs[part].loop->load() > 0.5f)
+    else if (parts[part].cur.loop)
         parts[part].cur.release();
 }
 
-void ESXProcessor::recordStep (int part, int vel)
+void ESXProcessor::recordStep (int part, int vel, int note)
 {
     if (! isPlaying.load()) return;
     auto& pat = bank[(size_t) currentPattern.load()];
-    const int last = juce::jlimit (1, 16, pat.lastStep.load());
+    const int total = pat.totalSteps();
     const double frac = stepPos - lastTrigPos;
-    const int idx = frac > 0.5 ? (lastTrigStep + 1) % last : lastTrigStep;
+    const int idx = frac > 0.5 ? (lastTrigStep + 1) % total : lastTrigStep;
     auto& pp = pat.parts[part];
     auto sd = unpackStep (pp.steps[idx].load());
     sd.on = true;
     sd.vel = vel;
+    sd.note = note;
     pp.steps[idx].store (packStep (sd));
 }
 
 void ESXProcessor::handleMidi (const juce::MidiMessage& m)
 {
-    if (m.isNoteOn())
-        handlePad (m.getNoteNumber() - 36, m.getFloatVelocity(), true);
-    else if (m.isNoteOff())
-        handlePad (m.getNoteNumber() - 36, 0.0f, false);
+    if (m.isNoteOnOrOff())
+    {
+        const int ch = m.getChannel(), note = m.getNoteNumber();
+        const bool on = m.isNoteOn();
+        int part = -1;
+        if (ch == midiChKb1.load()) part = 12;
+        else if (ch == midiChKb2.load()) part = 13;
+        else if (midiChDrum.load() == 0 || ch == midiChDrum.load())
+            for (int p = 0; p < NumParts; ++p)
+                if (noteMap[p].load() == note) { part = p; break; }
+        if (part >= 0) handlePad (part, m.getFloatVelocity(), on, note);
+    }
     else if (m.isProgramChange())
         requestPattern (m.getProgramChangeNumber() % NumPatterns);
     else if (m.isAllNotesOff() || m.isAllSoundOff())
@@ -337,16 +477,17 @@ void ESXProcessor::handleMidi (const juce::MidiMessage& m)
 //==============================================================================
 void ESXProcessor::patternWrap()
 {
-    if (songMode.load() && songLen.load() > 0)
+    const int song = currentSong.load();
+    if (songMode.load() && songLen[song].load() > 0)
     {
-        const int len = songLen.load();
+        const int len = songLen[song].load();
         songPos = songPos % len;
-        if (++songRepeatCounter >= juce::jmax (1, songRepeat[songPos].load()))
+        if (++songRepeatCounter >= juce::jmax (1, songRepeat[song][songPos].load()))
         {
             songRepeatCounter = 0;
             songPos = (songPos + 1) % len;
         }
-        currentPattern.store (juce::jlimit (0, NumPatterns - 1, songPattern[songPos].load()));
+        currentPattern.store (juce::jlimit (0, NumPatterns - 1, songPattern[song][songPos].load()));
         songPosDisplay.store (songPos);
     }
     else
@@ -359,46 +500,48 @@ void ESXProcessor::patternWrap()
 void ESXProcessor::onStep()
 {
     auto* pat = &bank[(size_t) currentPattern.load()];
-    int last = juce::jlimit (1, 16, pat->lastStep.load());
-    if (stepInPattern >= last)
+    int total = pat->totalSteps();
+    if (stepInPattern >= total)
     {
         patternWrap();
         pat = &bank[(size_t) currentPattern.load()];
-        last = juce::jlimit (1, 16, pat->lastStep.load());
+        total = pat->totalSteps();
         stepInPattern = 0;
+        stepPos = (double) linCount;
         updateStepRate();
     }
     const int s = stepInPattern;
 
-    for (int p = 0; p < NumParts; ++p)
-    {
-        partStep[p] = s;
-        refreshTargets (p);
-    }
+    applyLanes (s);
+    for (int p = 0; p < NumParts; ++p) { partStep[p] = s; refreshTargets (p); }
+
+    const double swingFrac = (double) juce::jlimit (50, 75, pat->swing.load()) / 100.0;
+    const bool tri = pat->isTriplet();
+    const float accentBoost = 1.0f + target[accentPart][MLevel] / 127.0f * 0.6f;
 
     for (int p = 0; p < NumParts; ++p)
     {
-        auto& pp = pat->parts[p];
-        const auto sd = unpackStep (pp.steps[s].load());
-        if (! sd.on || ((pp.activeMask.load() >> s) & 1u) == 0) continue;
-        if (sd.prob < 100 && rng.nextInt (100) >= sd.prob) continue;
+        if (partTypes[p] == Accent || partTypes[p] == AudioIn) continue;
+        const auto sd = unpackStep (pat->parts[p].steps[s].load());
+        if (! sd.on) continue;
 
-        const int gate = sd.gate > 0 ? juce::jmax (8, (int) (stepLenSamples * (double) sd.gate / 16.0)) : -1;
-        const float vel = (float) sd.vel / 127.0f;
-        triggerPart (p, vel, gate);
-        partFlash[p].store (1.0f);
-
+        auto& q = ptrs[p];
         auto& P = parts[p];
-        if (sd.roll)
-        {
-            P.rollRemaining = 3;
-            P.rollInterval = juce::jmax (16, (int) (stepLenSamples / 4.0));
-            P.rollTimer = P.rollInterval;
-            P.rollVel = vel;
-            P.rollGate = gate > 0 ? juce::jmax (8, P.rollInterval - 8) : -1;
-        }
-        else
-            P.rollRemaining = 0;
+        float vel = (float) sd.vel / 127.0f;
+        if (q.accentSw->load() > 0.5f && pat->accented (s)) vel *= accentBoost;
+
+        int gate = -1;
+        if (sd.gate > 0) gate = juce::jmax (8, (int) ((double) sd.gate * 0.25 * stepLenSamples));
+        else if (partTypes[p] == Keyboard) gate = juce::jmax (8, (int) (stepLenSamples * 0.95));
+
+        int delay = 0;
+        if (q.swingSw->load() > 0.5f && ! tri && (s & 1))
+            delay += (int) ((2.0 * swingFrac - 1.0) * stepLenSamples);
+        delay += (int) ((double) sd.trig / 24.0 * stepLenSamples);
+
+        const bool doRoll = sd.roll || q.roll->load() > 0.5f;
+        P.pending = { true, delay, vel, gate, sd.note, doRoll, sd.tie, s };
+        partFlash[p].store (1.0f);
     }
 
     lastTrigStep = s;
@@ -406,25 +549,26 @@ void ESXProcessor::onStep()
     displayStep.store (s);
     ++stepInPattern;
     ++linCount;
-    nextEventPos = (double) linCount + swingOffset (linCount);
+    nextEventPos = (double) linCount;
 }
 
 void ESXProcessor::resyncClock (double hostStepPos)
 {
     linCount = (int64_t) std::ceil (hostStepPos - 1.0e-6);
     stepPos = hostStepPos;
-    nextEventPos = (double) linCount + swingOffset (linCount);
-    const int last = juce::jlimit (1, 16, bank[(size_t) currentPattern.load()].lastStep.load());
-    stepInPattern = (int) (linCount % last);
+    nextEventPos = (double) linCount;
+    const int total = bank[(size_t) currentPattern.load()].totalSteps();
+    stepInPattern = (int) (linCount % total);
 }
 
 void ESXProcessor::startClock (bool followHost, double hostStepPos)
 {
     songPos = 0;
     songRepeatCounter = 0;
-    if (songMode.load() && songLen.load() > 0)
+    const int song = currentSong.load();
+    if (songMode.load() && songLen[song].load() > 0)
     {
-        currentPattern.store (juce::jlimit (0, NumPatterns - 1, songPattern[0].load()));
+        currentPattern.store (juce::jlimit (0, NumPatterns - 1, songPattern[song][0].load()));
         songPosDisplay.store (0);
     }
     else
@@ -433,6 +577,7 @@ void ESXProcessor::startClock (bool followHost, double hostStepPos)
         if (r >= 0) currentPattern.store (r);
     }
 
+    updateStepRate();
     if (followHost) resyncClock (hostStepPos);
     else
     {
@@ -441,7 +586,25 @@ void ESXProcessor::startClock (bool followHost, double hostStepPos)
         stepInPattern = 0;
         nextEventPos = 0.0;
     }
+    for (auto& P : parts) P.holdValid = 0;
     isPlaying.store (true);
+}
+
+void ESXProcessor::arpTick (double stepLen16)
+{
+    if (! arpHeld.load()) { arpIndex = 0; arpTimer = 0.0; return; }
+    if (--arpTimer > 0.0) return;
+    arpTimer += stepLen16;
+
+    const auto& scales = scaleTable();
+    const auto& sc = scales[(size_t) juce::jlimit (0, (int) scales.size() - 1, arpScale.load())];
+    const int octs = juce::jlimit (1, 3, arpRange.load());
+    const int count = (int) sc.size() * octs;
+    const int idx = arpIndex++ % count;
+    const int note = arpRoot.load() + sc[(size_t) (idx % (int) sc.size())] + 12 * (idx / (int) sc.size());
+    const int part = juce::jlimit (12, 13, arpPart.load());
+    firePart (part, 0.8f, juce::jmax (16, (int) (stepLen16 * arpGate.load())), juce::jlimit (0, 127, note), false, 0);
+    partFlash[part].store (1.0f);
 }
 
 //==============================================================================
@@ -449,19 +612,31 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
 {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
+
+    // ---- audio input (part 16) must be captured before the output is cleared: both share channels
+    bool haveInput = false;
+    if (getBusCount (true) > 0 && getBus (true, 0)->isEnabled())
+    {
+        auto in = getBusBuffer (buffer, true, 0);
+        if (inBuf.getNumSamples() < n) inBuf.setSize (2, n, false, false, true);
+        for (int c = 0; c < 2; ++c)
+            inBuf.copyFrom (c, 0, in, juce::jmin (c, in.getNumChannels() - 1), 0, n);
+        haveInput = true;
+    }
     buffer.clear();
 
-    if (delayBus.getNumSamples() < n)
+    auto mainBus = getBusBuffer (buffer, false, 0);
+    const bool haveIndiv = getBusCount (false) > 1 && getBus (false, 1)->isEnabled();
+    juce::AudioBuffer<float> indivBus;
+    if (haveIndiv) indivBus = getBusBuffer (buffer, false, 1);
+
+    for (auto& b : fxBus)
     {
-        delayBus.setSize (2, n, false, false, true);
-        rvbBus.setSize (2, n, false, false, true);
+        if (b.getNumSamples() < n) b.setSize (2, n, false, false, true);
+        b.clear();
     }
-    delayBus.clear();
-    rvbBus.clear();
 
     // ---- host / transport
-    const double tempoParam = *tempoP;
-    swing = (double) *swingP / 100.0;
     const bool hostSync = *hostSyncP > 0.5f;
     bool hostPlaying = false, haveBpm = false, havePpq = false;
     double hostBpm = 120.0, hostPpq = 0.0;
@@ -475,44 +650,40 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
 
     const bool followHost = hostSync && hostPlaying && havePpq;
     const bool running = followHost || internalPlay.load();
-    bpm = (followHost && haveBpm) ? hostBpm : tempoParam;
+    {
+        const auto& pat = bank[(size_t) currentPattern.load()];
+        bpm = (followHost && haveBpm) ? hostBpm : (double) pat.tempoX10.load() / 10.0;
+    }
     currentBpm.store (bpm);
+    updateStepRate();
 
     {   // pad events from the GUI
         const auto scope = padFifo.read (padFifo.getNumReady());
-        scope.forEach ([&] (int i) { handlePad (padEvents[i].part, padEvents[i].vel, padEvents[i].on); });
+        scope.forEach ([&] (int i) { handlePad (padEvents[i].part, padEvents[i].vel, padEvents[i].on, padEvents[i].note); });
     }
 
-    // ---- per-block param snapshot
+    // ---- block snapshot
     bool anySolo = false;
     for (int p = 0; p < NumParts; ++p) anySolo = anySolo || ptrs[p].solo->load() > 0.5f;
-    int ftypeC[NumParts], lfoDestC[NumParts];
-    float lfoRateC[NumParts], lfoDepthC[NumParts], driveC[NumParts], crushC[NumParts];
     for (int p = 0; p < NumParts; ++p)
-    {
-        auto& q = ptrs[p];
-        audible[p] = q.mute->load() < 0.5f && (! anySolo || q.solo->load() > 0.5f);
-        ftypeC[p] = (int) q.ftype->load();
-        lfoDestC[p] = (int) q.lfoDest->load();
-        lfoRateC[p] = q.lfoRate->load();
-        lfoDepthC[p] = q.lfoDepth->load();
-        driveC[p] = q.drive->load();
-        crushC[p] = q.crush->load();
-    }
-
-    updateStepRate();
-    const double spb = resolutionStepsPerBeat[juce::jlimit (0, 2, bank[(size_t) currentPattern.load()].resolution.load())];
+        audible[p] = ptrs[p].mute->load() < 0.5f && (! anySolo || ptrs[p].solo->load() > 0.5f);
 
     if (running && ! wasRunning)
+    {
+        const double spb = beatStepsPerBeat[juce::jlimit (0, 3, bank[(size_t) currentPattern.load()].beat.load())];
         startClock (followHost, followHost ? hostPpq * spb : 0.0);
+    }
     else if (! running && wasRunning)
     {
         isPlaying.store (false);
         displayStep.store (-1);
-        for (auto& P : parts) P.rollRemaining = 0;
+        for (auto& P : parts) { P.rollRemaining = 0; P.pending.valid = false; }
+        for (auto& r : laneKind) for (auto& k : r) k = 0;
+        for (auto& r : fxLaneOn) for (auto& k : r) k = false;
     }
     else if (running && followHost)
     {
+        const double spb = beatStepsPerBeat[juce::jlimit (0, 3, bank[(size_t) currentPattern.load()].beat.load())];
         const double hs = hostPpq * spb;
         if (std::abs (hs - stepPos) > 0.75) resyncClock (hs);
     }
@@ -521,15 +692,15 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     for (int p = 0; p < NumParts; ++p) refreshTargets (p);
 
     // ---- render
-    float* outL = buffer.getWritePointer (0);
-    float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : outL;
-    float* dL = delayBus.getWritePointer (0);
-    float* dR = delayBus.getWritePointer (1);
-    float* rL = rvbBus.getWritePointer (0);
-    float* rR = rvbBus.getWritePointer (1);
+    float* outL = mainBus.getWritePointer (0);
+    float* outR = mainBus.getWritePointer (1);
+    float* i3 = haveIndiv ? indivBus.getWritePointer (0) : nullptr;
+    float* i4 = haveIndiv ? indivBus.getWritePointer (1) : nullptr;
+    const float* inL = haveInput ? inBuf.getReadPointer (0) : nullptr;
+    const float* inR = haveInput ? inBuf.getReadPointer (1) : nullptr;
 
     auto midiIt = midi.begin();
-    const double twoPi = juce::MathConstants<double>::twoPi;
+    const double arpInterval = sr * 60.0 / bpm / 4.0;
 
     for (int i = 0; i < n; ++i)
     {
@@ -544,104 +715,189 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
             if (stepPos >= nextEventPos) onStep();
             stepPos += stepsPerSample;
         }
-
-        float sumL = 0.0f, sumR = 0.0f, sendDL = 0.0f, sendRL = 0.0f;
+        arpTick (arpInterval);
 
         for (int p = 0; p < NumParts; ++p)
         {
             auto& P = parts[p];
+            auto& q = ptrs[p];
+            const auto type = partTypes[p];
+            if (type == Accent) continue;
 
+            if (P.pending.valid && --P.pending.delay <= 0)
+            {
+                const auto pd = P.pending;
+                P.pending.valid = false;
+                firePart (p, pd.vel, pd.gate, pd.note, pd.tie, pd.step);
+                if (pd.roll)
+                {
+                    const int notes = 2 + juce::jlimit (0, 2, (int) q.rollType->load());
+                    P.rollRemaining = notes - 1;
+                    P.rollInterval = juce::jmax (16, (int) (stepLenSamples / notes));
+                    P.rollTimer = P.rollInterval;
+                    P.rollVel = pd.vel;
+                    P.rollGate = pd.gate > 0 ? juce::jmin (pd.gate, P.rollInterval - 8) : -1;
+                    P.note = pd.note;
+                }
+                else P.rollRemaining = 0;
+            }
             if (P.rollRemaining > 0 && --P.rollTimer <= 0)
             {
                 P.rollTimer = P.rollInterval;
                 --P.rollRemaining;
-                P.rollVel *= 0.85f;
-                triggerPart (p, P.rollVel, P.rollGate);
+                P.rollVel *= 0.88f;
+                firePart (p, P.rollVel, P.rollGate, P.note, false, 0);
             }
 
-            if (! P.cur.active && ! P.old.active) continue;
+            const bool isIn = type == AudioIn;
+            if (isIn ? ! haveInput : (! P.cur.active && ! P.old.active)) continue;
 
-            for (int m = 0; m < NumMotion; ++m)
+            for (int m = 0; m < NumMParams; ++m)
                 P.sm[m] += (target[p][m] - P.sm[m]) * smCoef;
             P.audGain += ((audible[p] ? 1.0f : 0.0f) - P.audGain) * 0.01f;
 
-            float lvl = P.sm[MLevel], pan = P.sm[MPan], pitch = P.sm[MPitch], cut = P.sm[MCutoff];
-            const float reso = P.sm[MReso];
-
-            const int dest = lfoDestC[p];
-            if (dest > 0 && lfoDepthC[p] > 0.0f)
+            // ---- modulation
+            float pitchSemis = type == Keyboard ? 0.0f : P.sm[MPitch] * (24.0f / 63.0f);
+            float cutV = P.sm[MCutoff], lvl = P.sm[MLevel] / 127.0f * 0.6f, pan = P.sm[MPan] / 63.0f;
+            const float depth = P.sm[MModDepth] / 63.0f;
+            if (std::abs (depth) > 0.001f)
             {
-                P.lfoPhase += lfoRateC[p] / (float) sr;
-                if (P.lfoPhase >= 1.0f) P.lfoPhase -= 1.0f;
-                const float lfo = std::sin ((float) twoPi * P.lfoPhase) * lfoDepthC[p];
-                if (dest == 1)      pitch += lfo * 12.0f;
-                else if (dest == 2) cut *= std::exp2 (lfo * 3.0f);
-                else if (dest == 3) pan = juce::jlimit (-1.0f, 1.0f, pan + lfo);
-                else if (dest == 4) lvl *= juce::jmax (0.0f, 1.0f + lfo * 0.5f);
+                const float rate = q.modSync->load() > 0.5f
+                    ? (float) (bpm / 60.0) / modSyncBeatsFor (P.sm[MModSpeed])
+                    : modRateHz (P.sm[MModSpeed]);
+                P.modPhase += rate / (float) sr;
+                if (P.modPhase >= 1.0f)
+                {
+                    P.modPhase -= 1.0f;
+                    P.shValue = rng.nextFloat() * 2.0f - 1.0f;
+                }
+                float l = 0.0f;
+                switch ((int) q.modType->load())
+                {
+                    case 0:  l = 2.0f * P.modPhase - 1.0f; break;
+                    case 1:  l = P.modPhase < 0.5f ? 1.0f : -1.0f; break;
+                    case 2:  l = P.modPhase < 0.5f ? 4.0f * P.modPhase - 1.0f : 3.0f - 4.0f * P.modPhase; break;
+                    case 3:  l = P.shValue; break;
+                    default: l = P.cur.fenv; break;
+                }
+                const float mv = l * depth;
+                switch ((int) q.modDest->load())
+                {
+                    case 0:  pitchSemis += mv * 12.0f; break;
+                    case 1:  cutV += mv * 63.0f; break;
+                    case 2:  lvl *= juce::jmax (0.0f, 1.0f + 0.5f * mv); break;
+                    default: pan += mv; break;
+                }
             }
 
+            // ---- filter (EG intensity follows the filter envelope)
+            const float egInt = P.sm[MEgInt] / 63.0f;
+            cutV = juce::jlimit (0.0f, 127.0f, cutV + egInt * P.cur.fenv * 100.0f);
             FilterCoeffs fc;
-            fc.type = ftypeC[p];
-            if (fc.type > 0)
+            fc.type = juce::jlimit (0, 3, (int) q.fType->load());
+            fc.bypass = fc.type == 0 && cutV >= 126.0f && P.sm[MReso] < 1.0f;
+            if (! fc.bypass)
             {
-                const float f = juce::jlimit (20.0f, (float) sr * 0.45f, cut);
+                const float f = juce::jlimit (20.0f, (float) sr * 0.45f, cutoffHz (cutV));
                 const float g = std::tan (juce::MathConstants<float>::pi * f / (float) sr);
-                fc.k = 2.0f - 1.95f * reso;
+                fc.k = 2.0f - 1.95f * P.sm[MReso] / 127.0f;
                 fc.a1 = 1.0f / (1.0f + g * (g + fc.k));
                 fc.a2 = g * fc.a1;
                 fc.a3 = g * fc.a2;
             }
 
-            const double pitchMul = std::exp2 ((double) pitch / 12.0);
             float y = 0.0f;
-            if (P.cur.active) y += P.cur.process (pitchMul * P.cur.s->sampleRate / sr, fc);
-            if (P.old.active) y += P.old.process (pitchMul * P.old.s->sampleRate / sr, fc);
-
-            if (driveC[p] > 0.001f)
+            if (isIn)
             {
-                const float k = 1.0f + driveC[p] * 10.0f;
-                y = std::tanh (y * k) / std::sqrt (k);
+                const float x = 0.5f * (inL[i] + inR[i]);
+                y = fc.bypass ? x : runFilter (fc, x, P.inIc1, P.inIc2);
             }
-            if (crushC[p] > 0.001f)
+            else
             {
-                if (--P.holdCounter <= 0)
+                if (type == Keyboard)
                 {
-                    const float bits = 16.0f - 12.0f * crushC[p];
-                    const float levels = std::exp2 (bits - 1.0f);
-                    P.held = std::round (y * levels) / levels;
-                    P.holdCounter = 1 + (int) (crushC[p] * crushC[p] * 15.0f);
+                    const float glide = juce::jmax (0.0f, P.sm[MPitch]) / 63.0f;
+                    const float coef = glide > 0.02f ? 1.0f - std::exp (-1.0f / ((0.002f + glide * 0.5f) * (float) sr)) : 1.0f;
+                    P.noteSemis += (P.targetNote - P.noteSemis) * coef;
+                    pitchSemis = P.noteSemis;
                 }
-                y = P.held;
+                if (P.cur.active)
+                {
+                    const double r = P.cur.s->sampleRate / sr * std::exp2 ((double) (pitchSemis + (type == Keyboard ? P.cur.s->tuneCents / 100.0f : 0.0f)) / 12.0);
+                    y += P.cur.process (r, fc);
+                }
+                if (P.old.active)
+                {
+                    const double r = P.old.s->sampleRate / sr * std::exp2 ((double) pitchSemis / 12.0);
+                    y += P.old.process (r, fc);
+                }
             }
 
             y *= lvl * P.audGain;
-            const float gl = pan <= 0.0f ? 1.0f : 1.0f - pan;
-            const float gr = pan >= 0.0f ? 1.0f : 1.0f + pan;
-            sumL += y * gl;
-            sumR += y * gr;
-            sendDL += y * juce::jlimit (0.0f, 1.0f, P.sm[MDelaySend]);
-            sendRL += y * juce::jlimit (0.0f, 1.0f, P.sm[MReverbSend]);
-        }
+            pan = juce::jlimit (-1.0f, 1.0f, pan);
+            const float l = y * (pan <= 0.0f ? 1.0f : 1.0f - pan);
+            const float r = y * (pan >= 0.0f ? 1.0f : 1.0f + pan);
 
-        outL[i] = sumL;
-        outR[i] = sumR;
-        dL[i] = dR[i] = sendDL;
-        rL[i] = rR[i] = sendRL;
+            if (q.fxSend->load() > 0.5f)
+            {
+                auto& bus = fxBus[juce::jlimit (0, 2, (int) q.fxSel->load())];
+                bus.getWritePointer (0)[i] += l;
+                bus.getWritePointer (1)[i] += r;
+            }
+            else
+            {
+                const int out = (int) q.out->load();
+                if (out == 0 || ! haveIndiv) { outL[i] += l; outR[i] += r; }
+                else if (out == 1) i3[i] += 0.5f * (l + r);
+                else               i4[i] += 0.5f * (l + r);
+            }
+        }
     }
 
-    // ---- master section
-    MasterFX::Params mp;
-    mp.delayBeats = delayBeats[juce::jlimit (0, 5, (int) dlyTimeP->load())];
-    mp.delayFb = *dlyFbP;   mp.delayRet = *dlyRetP;
-    mp.rvbSize = *rvbSizeP; mp.rvbDamp = *rvbDampP; mp.rvbRet = *rvbRetP;
-    mp.eqLow = *eqLowP;     mp.eqMid = *eqMidP;     mp.eqHigh = *eqHighP;
-    mp.comp = *compP;       mp.drive = *driveP;     mp.master = *masterP;
-    mp.bpm = bpm;
-    master.process (buffer, delayBus, rvbBus, n, mp);
+    // ---- effects (3 processors, chained according to the pattern's FX CHAIN setting)
+    {
+        const auto& pat = bank[(size_t) currentPattern.load()];
+        const int chain = juce::jlimit (0, 3, pat.fxChain.load());
+        for (int k = 0; k < NumFx; ++k)
+        {
+            const int a = fxLaneOn[k][0] ? (int) fxLaneVal[k][0] : pat.fxA[k].load();
+            const int b = fxLaneOn[k][1] ? (int) fxLaneVal[k][1] : pat.fxB[k].load();
+            fx[k].process (juce::jlimit (0, 15, pat.fxType[k].load()), a, b,
+                           fxBus[k].getWritePointer (0), fxBus[k].getWritePointer (1), n, bpm);
 
-    // ---- meters / flashes
-    const float pkL = buffer.getMagnitude (0, 0, n);
-    const float pkR = buffer.getNumChannels() > 1 ? buffer.getMagnitude (1, 0, n) : pkL;
+            const bool feedsNext = k < 2 && ((chain == 1) || (chain == 2 && k == 0) || (chain == 3 && k == 1));
+            if (feedsNext)
+            {
+                fxBus[k + 1].addFrom (0, 0, fxBus[k], 0, 0, n);
+                fxBus[k + 1].addFrom (1, 0, fxBus[k], 1, 0, n);
+            }
+            else
+            {
+                mainBus.addFrom (0, 0, fxBus[k], 0, 0, n);
+                mainBus.addFrom (1, 0, fxBus[k], 1, 0, n);
+            }
+        }
+    }
+
+    // ---- master: valve stage, volume, soft clip
+    const float drive = 1.0f + *tubeP / 127.0f * 5.0f;
+    const float comp = 1.0f / (1.0f + (drive - 1.0f) * 0.35f);
+    const float master = *masterP / 127.0f * 1.2f;
+    for (int i = 0; i < n; ++i)
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            float* d = mainBus.getWritePointer (c);
+            float x = d[i];
+            if (drive > 1.01f) x = std::tanh (x * drive) * comp;
+            x *= master;
+            const float ax = std::abs (x);
+            if (ax > 0.9f) x = (x < 0.0f ? -1.0f : 1.0f) * (0.9f + 0.1f * std::tanh ((ax - 0.9f) / 0.1f));
+            d[i] = x;
+        }
+    }
+
+    const float pkL = mainBus.getMagnitude (0, 0, n), pkR = mainBus.getMagnitude (1, 0, n);
     meterL.store (juce::jmax (pkL, meterL.load() * 0.9f));
     meterR.store (juce::jmax (pkR, meterR.load() * 0.9f));
     midi.clear();
@@ -653,47 +909,80 @@ namespace
 {
 void writePatterns (juce::MemoryOutputStream& mo, const Pattern* bank)
 {
-    mo.writeInt (1);   // version
+    mo.writeInt (2);   // version
     for (int i = 0; i < NumPatterns; ++i)
     {
         const auto& pat = bank[i];
         const bool empty = pat.isEmpty();
         mo.writeByte (empty ? 0 : 1);
         if (empty) continue;
+        mo.writeInt (pat.tempoX10.load());
+        mo.writeByte ((char) pat.swing.load());
+        mo.writeByte ((char) pat.bars.load());
+        mo.writeByte ((char) pat.beat.load());
         mo.writeByte ((char) pat.lastStep.load());
-        mo.writeByte ((char) pat.resolution.load());
+        mo.writeByte ((char) pat.fxChain.load());
+        for (int k = 0; k < NumFx; ++k)
+        {
+            mo.writeByte ((char) pat.fxType[k].load());
+            mo.writeByte ((char) pat.fxA[k].load());
+            mo.writeByte ((char) pat.fxB[k].load());
+        }
+        for (auto& a : pat.accent) mo.writeInt ((int) a.load());
         for (const auto& pp : pat.parts)
         {
+            mo.writeByte (pp.isEmpty() ? 0 : 1);
+            if (pp.isEmpty()) continue;
             for (const auto& s : pp.steps) mo.writeInt ((int) s.load());
-            mo.writeShort ((short) pp.activeMask.load());
-            const uint32_t mo8 = pp.motionOn.load();
-            mo.writeByte ((char) mo8);
-            for (int m = 0; m < NumMotion; ++m)
-                if (mo8 & (1u << m))
-                    for (int s = 0; s < NumSteps; ++s) mo.writeFloat (pp.motion[m][s].load());
+        }
+        int used = 0;
+        for (auto& l : pat.lanes) if (l.part.load() >= 0) ++used;
+        mo.writeByte ((char) used);
+        for (auto& l : pat.lanes)
+        {
+            if (l.part.load() < 0) continue;
+            mo.writeByte ((char) l.part.load());
+            mo.writeByte ((char) l.param.load());
+            mo.writeByte (l.trigHold.load() ? 1 : 0);
+            for (auto& v : l.v) mo.writeFloat (v.load());
         }
     }
 }
 
 void readPatterns (juce::MemoryInputStream& mi, Pattern* bank)
 {
-    if (mi.readInt() != 1) return;
+    if (mi.readInt() != 2) return;
     for (int i = 0; i < NumPatterns && ! mi.isExhausted(); ++i)
     {
         auto& pat = bank[i];
         pat.clear();
         if (mi.readByte() == 0) continue;
+        pat.tempoX10.store (juce::jlimit (200, 3000, mi.readInt()));
+        pat.swing.store (juce::jlimit (50, 75, (int) mi.readByte()));
+        pat.bars.store (juce::jlimit (1, 8, (int) mi.readByte()));
+        pat.beat.store (juce::jlimit (0, 3, (int) mi.readByte()));
         pat.lastStep.store (juce::jlimit (1, 16, (int) mi.readByte()));
-        pat.resolution.store (juce::jlimit (0, 2, (int) mi.readByte()));
+        pat.fxChain.store (juce::jlimit (0, 3, (int) mi.readByte()));
+        for (int k = 0; k < NumFx; ++k)
+        {
+            pat.fxType[k].store (juce::jlimit (0, 15, (int) mi.readByte()));
+            pat.fxA[k].store (juce::jlimit (0, 127, (int) mi.readByte()));
+            pat.fxB[k].store (juce::jlimit (0, 127, (int) mi.readByte()));
+        }
+        for (auto& a : pat.accent) a.store ((uint32_t) mi.readInt());
         for (auto& pp : pat.parts)
         {
+            if (mi.readByte() == 0) continue;
             for (auto& s : pp.steps) s.store ((uint32_t) mi.readInt());
-            pp.activeMask.store ((uint32_t) (uint16_t) mi.readShort());
-            const uint32_t mo8 = (uint32_t) (uint8_t) mi.readByte();
-            pp.motionOn.store (mo8);
-            for (int m = 0; m < NumMotion; ++m)
-                if (mo8 & (1u << m))
-                    for (int s = 0; s < NumSteps; ++s) pp.motion[m][s].store (mi.readFloat());
+        }
+        const int used = juce::jlimit (0, NumLanes, (int) (uint8_t) mi.readByte());
+        for (int l = 0; l < used; ++l)
+        {
+            auto& lane = pat.lanes[l];
+            lane.part.store ((int) mi.readByte());
+            lane.param.store ((int) mi.readByte());
+            lane.trigHold.store (mi.readByte() != 0);
+            for (auto& v : lane.v) v.store (mi.readFloat());
         }
     }
 }
@@ -708,14 +997,26 @@ void ESXProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("patterns", mo.getMemoryBlock().toBase64Encoding(), nullptr);
     state.setProperty ("curPattern", currentPattern.load(), nullptr);
     state.setProperty ("songMode", songMode.load(), nullptr);
+    state.setProperty ("curSong", currentSong.load(), nullptr);
 
-    juce::String song;
-    for (int i = 0; i < songLen.load(); ++i)
-        song << songPattern[i].load() << ":" << songRepeat[i].load() << ",";
-    state.setProperty ("song", song, nullptr);
+    juce::String songs;
+    for (int s = 0; s < NumSongs; ++s)
+    {
+        if (songLen[s].load() == 0) continue;
+        songs << s << "=";
+        for (int i = 0; i < songLen[s].load(); ++i)
+            songs << songPattern[s][i].load() << ":" << songRepeat[s][i].load() << ",";
+        songs << ";";
+    }
+    state.setProperty ("songs", songs, nullptr);
+
+    juce::String notes;
+    for (auto& n : noteMap) notes << n.load() << ",";
+    state.setProperty ("noteMap", notes, nullptr);
+    state.setProperty ("midiCh", juce::String (midiChKb1.load()) + "," + juce::String (midiChKb2.load()) + "," + juce::String (midiChDrum.load()), nullptr);
 
     for (int p = 0; p < NumParts; ++p)
-        if (hasUser[(size_t) p].load())
+        if (hasUser[(size_t) p].load() && userPath[p].isNotEmpty())
             state.setProperty ("user" + juce::String (p), userPath[p], nullptr);
 
     if (auto xml = state.createXml())
@@ -739,17 +1040,29 @@ void ESXProcessor::setStateInformation (const void* data, int size)
     }
     currentPattern.store (juce::jlimit (0, NumPatterns - 1, (int) vt.getProperty ("curPattern", 0)));
     songMode.store ((bool) vt.getProperty ("songMode", false));
+    currentSong.store (juce::jlimit (0, NumSongs - 1, (int) vt.getProperty ("curSong", 0)));
 
-    songLen.store (0);
-    auto entries = juce::StringArray::fromTokens (vt.getProperty ("song").toString(), ",", "");
-    for (auto& e : entries)
+    for (int s = 0; s < NumSongs; ++s) songLen[s].store (0);
+    for (auto& songTxt : juce::StringArray::fromTokens (vt.getProperty ("songs").toString(), ";", ""))
     {
-        if (e.isEmpty() || songLen.load() >= NumSongSlots) continue;
-        const int slot = songLen.load();
-        songPattern[slot].store (juce::jlimit (0, NumPatterns - 1, e.upToFirstOccurrenceOf (":", false, false).getIntValue()));
-        songRepeat[slot].store (juce::jlimit (1, 16, e.fromFirstOccurrenceOf (":", false, false).getIntValue()));
-        songLen.store (slot + 1);
+        const int s = songTxt.upToFirstOccurrenceOf ("=", false, false).getIntValue();
+        if (s < 0 || s >= NumSongs || ! songTxt.contains ("=")) continue;
+        int len = 0;
+        for (auto& e : juce::StringArray::fromTokens (songTxt.fromFirstOccurrenceOf ("=", false, false), ",", ""))
+        {
+            if (e.isEmpty() || len >= SongLen) continue;
+            songPattern[s][len].store (juce::jlimit (0, NumPatterns - 1, e.upToFirstOccurrenceOf (":", false, false).getIntValue()));
+            songRepeat[s][len].store (juce::jlimit (1, 16, e.fromFirstOccurrenceOf (":", false, false).getIntValue()));
+            ++len;
+        }
+        songLen[s].store (len);
     }
+
+    auto notes = juce::StringArray::fromTokens (vt.getProperty ("noteMap").toString(), ",", "");
+    for (int p = 0; p < NumParts && p < notes.size(); ++p)
+        if (notes[p].isNotEmpty()) noteMap[p].store (juce::jlimit (0, 127, notes[p].getIntValue()));
+    auto ch = juce::StringArray::fromTokens (vt.getProperty ("midiCh").toString(), ",", "");
+    if (ch.size() == 3) { midiChKb1.store (ch[0].getIntValue()); midiChKb2.store (ch[1].getIntValue()); midiChDrum.store (ch[2].getIntValue()); }
 
     for (int p = 0; p < NumParts; ++p)
     {
@@ -766,29 +1079,31 @@ void ESXProcessor::loadDemoPattern()
 {
     auto& pat = bank[0];
     pat.clear();
-    auto set = [&] (int part, std::initializer_list<int> steps, int vel = 100)
+    auto set = [&] (Pattern& pt, int part, std::initializer_list<int> steps, int note = 60, int vel = 100, int gate = 0)
     {
         for (int s : steps)
         {
-            StepData sd; sd.on = true; sd.vel = vel;
-            pat.parts[part].steps[s].store (packStep (sd));
+            StepData sd; sd.on = true; sd.vel = vel; sd.note = note; sd.gate = gate;
+            pt.parts[part].steps[s].store (packStep (sd));
         }
     };
-    set (0, { 0, 4, 8, 12 }, 115);                       // kick punch
-    set (1, { 10 }, 95);                                  // kick 808
-    set (2, { 4, 12 }, 110);                              // snare
-    set (3, { 12 }, 100);                                 // clap
-    set (4, { 0, 2, 4, 6, 8, 10, 12, 14 }, 85);           // closed hat
-    set (5, { 14 }, 90);                                  // open hat
-    set (8, { 3, 11 }, 80);                               // cowbell
-    set (12, { 0, 3, 6, 10 }, 105);                       // sub bass
-    set (13, { 0, 6, 12 }, 95);                           // saw bass
-    set (14, { 2, 7 }, 90);                               // stab
-    set (15, { 1, 5, 9, 13 }, 85);                        // pluck
-    { // slight accent on hats via velocity
-        StepData sd; sd.on = true; sd.vel = 120;
-        for (int s : { 0, 8 }) pat.parts[4].steps[s].store (packStep (sd));
-    }
+    set (pat, 0, { 0, 4, 8, 12 }, 36, 112);               // Drum 1 kick punch
+    set (pat, 1, { 10 }, 36, 95);                           // Drum 2 kick 808
+    set (pat, 2, { 4, 12 }, 36, 105);                       // Drum 3 snare
+    set (pat, 3, { 12 }, 36, 100);                          // Drum 4 clap
+    set (pat, 5, { 0, 2, 4, 6, 8, 10, 12 }, 36, 90);        // Drum 6A closed hat
+    set (pat, 6, { 14 }, 36, 95);                           // Drum 6B open hat (chokes 6A)
+    set (pat, 7, { 3, 11 }, 36, 85);                        // Drum 7A tom low
+    for (int s : { 0, 3, 6, 10 }) set (pat, 12, { s }, s == 6 ? 46 : 45, 105, 0);   // Keyboard 1 bass
+    for (int s : { 2, 7 })        set (pat, 13, { s }, s == 2 ? 64 : 67, 90, 0);    // Keyboard 2 stab
+    for (int s : { 0, 8 }) pat.setAccent (s, true);
+    pat.tempoX10.store (1200);
+
+    auto& loop = bank[1];
+    loop.clear();
+    for (int s = 0; s < 16; ++s) set (loop, 9, { s }, 36 + s, 100);                  // Slice: break in order
+    set (loop, 10, { 0 }, 60, 90);                                                    // Stretch 1: chord loop over 16 steps
+    set (loop, 11, { 0 }, 60, 90);                                                    // Stretch 2: bass loop
     currentPattern.store (0);
 }
 

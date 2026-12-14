@@ -1,45 +1,86 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <cmath>
 #include "SampleBank.h"
 
 namespace esx
 {
 constexpr int NumParts = 16;
-constexpr int NumSteps = 16;
-constexpr int NumPatterns = 64;
-constexpr int NumSongSlots = 64;
+constexpr int MaxSteps = 128;      // 8 bars x 16 steps
+constexpr int NumPatterns = 256;   // A01 - D64
+constexpr int NumSongs = 64;
+constexpr int SongLen = 256;
+constexpr int NumLanes = 24;       // motion sequences per pattern
+constexpr int NumFx = 3;
+constexpr int FxLanePart = 16;     // lane "part" id used for effect-edit motion
 
-/** Parameters that can be recorded as motion sequences (one value per step). */
-enum Motion { MLevel, MPan, MPitch, MCutoff, MReso, MDecay, MDelaySend, MReverbSend, NumMotion };
+/** Part layout of the ESX-1. 6A/6B and 7A/7B are mutually exclusive pairs. */
+enum PartType { Drum, Slice, Stretch, Keyboard, Accent, AudioIn };
+inline constexpr PartType partTypes[NumParts] = { Drum, Drum, Drum, Drum, Drum, Drum, Drum, Drum, Drum,
+                                                  Slice, Stretch, Stretch, Keyboard, Keyboard, Accent, AudioIn };
+inline const char* const partNames[NumParts] = { "DRUM 1", "DRUM 2", "DRUM 3", "DRUM 4", "DRUM 5", "DRUM 6A", "DRUM 6B",
+                                                 "DRUM 7A", "DRUM 7B", "SLICE", "STRETCH 1", "STRETCH 2",
+                                                 "KEYBOARD 1", "KEYBOARD 2", "ACCENT", "AUDIO IN" };
+constexpr int accentPart = 14, audioInPart = 15;
+/** Exclusive pairs: triggering one silences its partner. */
+inline constexpr int exclusivePartner[NumParts] = { -1, -1, -1, -1, -1, 6, 5, 8, 7, -1, -1, -1, -1, -1, -1, -1 };
+inline constexpr int defaultNote[NumParts] = { 36, 38, 40, 41, 43, 45, 47, 48, 50, 11, 9, 10, 60, 60, 0, 12 };
 
-inline const char* const motionKeys[NumMotion]  = { "level", "pan", "pitch", "cutoff", "reso", "decay", "dsend", "rsend" };
-inline const char* const motionNames[NumMotion] = { "Level", "Pan", "Pitch", "Cutoff", "Reso", "Decay", "Delay", "Reverb" };
+/** Part parameters that can be recorded as motion sequences. Values use the hardware's 0..127 / -63..63 scale. */
+enum MParam { MPitch, MEgTime, MPan, MLevel, MStart, MModSpeed, MModDepth, MCutoff, MReso, MEgInt, NumMParams };
+inline const char* const mKeys[NumMParams]  = { "pitch", "egtime", "pan", "level", "start", "mod_speed", "mod_depth", "cutoff", "reso", "eg_int" };
+inline const char* const mNames[NumMParams] = { "PITCH", "EG TIME", "PAN", "LEVEL", "START", "SPEED", "DEPTH", "CUTOFF", "RESO", "EG INT" };
+inline constexpr float mLo[NumMParams]  = { -63, 0, -63, 0, 0, 0, -63, 0, 0, -63 };
+inline constexpr float mHi[NumMParams]  = {  63, 127, 63, 127, 127, 127, 63, 127, 127, 63 };
+inline constexpr float mDef[NumMParams] = {   0, 64, 0, 100, 0, 64, 0, 127, 0, 0 };
 
 inline juce::String pid (int part, const juce::String& key) { return "p" + juce::String (part + 1) + "_" + key; }
 
-inline const juce::StringArray filterTypes { "Off", "LPF", "HPF", "BPF" };
-inline const juce::StringArray lfoDests    { "Off", "Pitch", "Cutoff", "Pan", "Level" };
-inline const juce::StringArray chokeGroups { "Off", "A", "B", "C", "D" };
-inline const juce::StringArray delayTimes  { "1/16", "1/8", "1/8.", "1/4", "1/4.", "1/2" };
-inline constexpr float delayBeats[6]       = { 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
-inline const juce::StringArray resolutions { "1/8", "1/16", "1/32" };
-inline constexpr float resolutionStepsPerBeat[3] = { 2.0f, 4.0f, 8.0f };
+inline const juce::StringArray ampEgModes { "Decay", "Non-decay" };
+inline const juce::StringArray rollTypes  { "2", "3", "4" };
+inline const juce::StringArray fxSelects  { "FX1", "FX2", "FX3" };
+inline const juce::StringArray outBuses   { "Main", "Indiv 3", "Indiv 4" };
+inline const juce::StringArray modTypes   { "Saw", "Squ", "Tri", "S&H", "EG" };
+inline const juce::StringArray modDests   { "Pitch", "Cutoff", "Amp", "Pan" };
+inline const juce::StringArray filterTypes { "LPF", "HPF", "BPF", "BPF+" };
+inline const juce::StringArray sliceCounts { "16", "32", "12", "24" };
+inline constexpr int sliceCountValues[4] = { 16, 32, 12, 24 };
+inline const juce::StringArray beatNames  { "16", "32", "8Tri", "16Tri" };
+inline constexpr float beatStepsPerBeat[4] = { 4.0f, 8.0f, 3.0f, 6.0f };
 
-/** Decay value (ms) at or above which the sample plays to its end. */
-constexpr float decayInfinite = 3999.0f;
+inline const juce::StringArray fxTypeNames {
+    "CHO/FLG", "PHASER", "RING MOD", "COMPRESSOR", "DECIMATOR", "EQ", "LPF", "HPF",
+    "REVERB", "MOD DELAY", "GRAIN SHIFTER", "TALKING MOD", "PITCH SHIFTER", "DISTORTION", "BPM SYNC DELAY", "SHORT DELAY" };
+inline const char* const fxParamA[16] = { "SPEED", "SPEED", "OSC FREQ", "SENS", "FREQ", "LOW", "CUTOFF", "CUTOFF",
+                                          "TIME", "TIME", "SPEED", "FORMANT", "PITCH", "GAIN", "TIME", "TIME" };
+inline const char* const fxParamB[16] = { "DEPTH", "DEPTH", "BALANCE", "ATTACK", "BIT", "HIGH", "RESO", "RESO",
+                                          "LEVEL", "DEPTH", "BALANCE", "OFFSET", "BALANCE", "LEVEL", "DEPTH", "DEPTH" };
+inline const juce::StringArray fxChains { "FX1 FX2 FX3 PARALLEL", "FX1>FX2>FX3", "FX1>FX2 + FX3", "FX1 + FX2>FX3" };
+
+inline const juce::StringArray arpScales {
+    "Chromatic", "Ionian", "Dorian", "Phrygian", "Lydian", "Mixolydian", "Aeolian", "Locrian", "Harmonic Minor",
+    "Melodic Minor", "Pentatonic Major", "Pentatonic Minor", "Blues", "Whole Tone", "Diminished", "Japanese", "Arabian", "Octave" };
+
+// ---- unit conversions (hardware 0..127 -> physical)
+inline float egTimeSeconds (float v) { return 0.02f * std::pow (250.0f, v / 127.0f); }
+inline float cutoffHz (float v)      { return 20.0f * std::pow (1000.0f, v / 127.0f); }
+inline float modRateHz (float v)     { return 0.05f * std::pow (600.0f, v / 127.0f); }
+inline constexpr float modSyncBeats[10] = { 32, 16, 8, 4, 2, 1, 0.5f, 0.25f, 0.125f, 0.0625f };
+inline float modSyncBeatsFor (float v)   { return modSyncBeats[juce::jlimit (0, 9, (int) (v * 10.0f / 128.0f))]; }
+inline constexpr float syncDelayBeatValues[8] = { 0.0625f, 0.125f, 0.25f, 0.5f, 0.75f, 1.0f, 2.0f, 4.0f };
+inline float syncDelayBeatsFor (float v) { return syncDelayBeatValues[juce::jlimit (0, 7, (int) (v * 8.0f / 128.0f))]; }
 
 inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 {
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
 
-    auto F = [&] (const String& id, const String& name, float lo, float hi, float def, float skew = 1.0f,
-                  int dec = 2, const String& unit = {})
+    auto F = [&] (const String& id, const String& name, float lo, float hi, float def, const String& unit = {})
     {
         auto attrs = AudioParameterFloatAttributes().withStringFromValueFunction (
-            [dec, unit] (float v, int) { return String (v, dec) + unit; });
+            [unit] (float v, int) { return String ((int) std::round (v)) + unit; });
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name,
-                                                          NormalisableRange<float> (lo, hi, 0.0f, skew), def, attrs));
+                                                          NormalisableRange<float> (lo, hi, 1.0f), def, attrs));
     };
     auto B = [&] (const String& id, const String& name, bool def)
     {
@@ -50,54 +91,39 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         layout.add (std::make_unique<AudioParameterChoice> (ParameterID { id, 1 }, name, choices, def));
     };
 
-    // ---- global
-    F ("tempo",  "Tempo", 40.0f, 240.0f, 120.0f, 1.0f, 1, " BPM");
-    F ("swing",  "Swing", 50.0f, 75.0f, 50.0f, 1.0f, 0, " %");
-    F ("master", "Master", 0.0f, 1.25f, 0.75f);
     B ("hostsync", "Host Sync", true);
+    F ("master", "Master Volume", 0.0f, 127.0f, 100.0f);
+    F ("tube", "Tube Gain", 0.0f, 127.0f, 30.0f);
 
-    C ("dly_time", "Delay Time", delayTimes, 2);
-    F ("dly_fb",   "Delay Feedback", 0.0f, 0.95f, 0.4f);
-    F ("dly_ret",  "Delay Return", 0.0f, 1.0f, 0.5f);
-    F ("rvb_size", "Reverb Size", 0.0f, 1.0f, 0.55f);
-    F ("rvb_damp", "Reverb Damp", 0.0f, 1.0f, 0.5f);
-    F ("rvb_ret",  "Reverb Return", 0.0f, 1.0f, 0.5f);
-    F ("eq_low",   "EQ Low", -12.0f, 12.0f, 0.0f, 1.0f, 1, " dB");
-    F ("eq_mid",   "EQ Mid", -12.0f, 12.0f, 0.0f, 1.0f, 1, " dB");
-    F ("eq_high",  "EQ High", -12.0f, 12.0f, 0.0f, 1.0f, 1, " dB");
-    F ("comp",     "Compressor", 0.0f, 1.0f, 0.3f);
-    F ("mdrive",   "Master Drive", 0.0f, 1.0f, 0.0f);
+    constexpr int defFxSel[NumParts]  = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 };
+    constexpr bool defFxSend[NumParts] = { false, false, true, true, false, false, false, false, false,
+                                           false, false, false, false, true, false, false };
 
-    // ---- parts
-    constexpr int defChoke[NumParts] = { 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     for (int p = 0; p < NumParts; ++p)
     {
-        const String n = "P" + String (p + 1) + " ";
+        const String n = String (partNames[p]) + " ";
         C (pid (p, "sample"), n + "Sample", SampleBank::names(), SampleBank::defaultSample[p]);
-        F (pid (p, "level"),  n + "Level", 0.0f, 1.25f, 0.42f);
-        F (pid (p, "pan"),    n + "Pan", -1.0f, 1.0f, 0.0f);
-        F (pid (p, "pitch"),  n + "Pitch", -24.0f, 24.0f, 0.0f, 1.0f, 1, " st");
-        F (pid (p, "start"),  n + "Start", 0.0f, 0.9f, 0.0f);
-        F (pid (p, "cutoff"), n + "Cutoff", 20.0f, 20000.0f, 20000.0f, 0.3f, 0, " Hz");
-        F (pid (p, "reso"),   n + "Resonance", 0.0f, 1.0f, 0.1f);
-        C (pid (p, "ftype"),  n + "Filter Type", filterTypes, 0);
-        F (pid (p, "attack"), n + "Attack", 0.0f, 500.0f, 0.0f, 0.4f, 0, " ms");
-        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pid (p, "decay"), 1 }, n + "Decay",
-            NormalisableRange<float> (5.0f, 4000.0f, 0.0f, 0.35f), 4000.0f,
-            AudioParameterFloatAttributes().withStringFromValueFunction (
-                [] (float v, int) { return v >= decayInfinite ? String ("FULL") : String ((int) v) + " ms"; })));
-        B (pid (p, "rev"),    n + "Reverse", false);
-        B (pid (p, "loop"),   n + "Loop", false);
-        F (pid (p, "lfo_rate"),  n + "LFO Rate", 0.05f, 20.0f, 2.0f, 0.4f, 2, " Hz");
-        F (pid (p, "lfo_depth"), n + "LFO Depth", 0.0f, 1.0f, 0.0f);
-        C (pid (p, "lfo_dest"),  n + "LFO Dest", lfoDests, 0);
-        F (pid (p, "drive"),  n + "Drive", 0.0f, 1.0f, 0.0f);
-        F (pid (p, "crush"),  n + "Crush", 0.0f, 1.0f, 0.0f);
-        F (pid (p, "dsend"),  n + "Delay Send", 0.0f, 1.0f, p == 15 ? 0.4f : 0.0f);
-        F (pid (p, "rsend"),  n + "Reverb Send", 0.0f, 1.0f, p == 3 ? 0.35f : (p == 2 ? 0.2f : 0.0f));
-        B (pid (p, "mute"),   n + "Mute", false);
-        B (pid (p, "solo"),   n + "Solo", false);
-        C (pid (p, "choke"),  n + "Choke Group", chokeGroups, defChoke[p]);
+
+        for (int m = 0; m < NumMParams; ++m)
+            F (pid (p, mKeys[m]), n + mNames[m], mLo[m], mHi[m], mDef[m]);
+
+        C (pid (p, "amp_eg"),   n + "Amp EG", ampEgModes, partTypes[p] == Drum ? 0 : 1);
+        B (pid (p, "roll"),     n + "Roll", false);
+        C (pid (p, "roll_type"), n + "Roll Type", rollTypes, 0);
+        C (pid (p, "fx_sel"),   n + "FX Select", fxSelects, defFxSel[p]);
+        B (pid (p, "fx_send"),  n + "FX Send", defFxSend[p]);
+        B (pid (p, "reverse"),  n + "Reverse", false);
+        C (pid (p, "out"),      n + "Output Bus", outBuses, 0);
+        B (pid (p, "accent_sw"), n + "Accent", true);
+        B (pid (p, "swing_sw"),  n + "Swing", true);
+        B (pid (p, "mute"),     n + "Mute", false);
+        B (pid (p, "solo"),     n + "Solo", false);
+        C (pid (p, "mod_type"), n + "Mod Type", modTypes, 2);
+        C (pid (p, "mod_dest"), n + "Mod Dest", modDests, 1);
+        B (pid (p, "mod_sync"), n + "Mod BPM Sync", false);
+        C (pid (p, "f_type"),   n + "Filter Type", filterTypes, 0);
+        F (pid (p, "stretch_step"), n + "Stretch Step", 1.0f, 128.0f, 16.0f);
+        C (pid (p, "slice_n"),  n + "Time Slice", sliceCounts, 0);
     }
     return layout;
 }
