@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Vault.h"
 
 using namespace esx;
 
@@ -631,6 +632,26 @@ ESXEditor::ESXEditor (ESXProcessor& p)
     loadBtn.onClick = [this] { chooseSample(); };
     normBtn.onClick = [this] { proc.normaliseSample (selPart); };
 
+    // ---------------------------------------------------------------- SOUND VAULT
+    vaultList.setModel (&vaultModel);
+    vaultList.setRowHeight (24);
+    vaultList.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff0b0b0d));
+    vaultSearch.setTextToShowWhenEmpty ("search...", gui::dim);
+    vaultSearch.onTextChange = [this] { vaultRescan(); };
+    styleLabel (vaultTitle, 12.0f);
+    vaultTitle.setColour (juce::Label::textColourId, gui::orange);
+    styleLabel (vaultStatus, 11.0f);
+    for (auto* c : std::initializer_list<juce::Component*> { &vaultList, &vaultSearch, &vaultLoadBtn, &vaultAddBtn, &vaultRenBtn,
+                                                              &vaultDelBtn, &vaultOpenBtn, &vaultRescanBtn, &vaultTitle, &vaultStatus })
+        reg (SampleMode, *c);
+    vaultLoadBtn.onClick = [this] { vaultLoad(); };
+    vaultAddBtn.onClick = [this] { vaultAdd(); };
+    vaultRenBtn.onClick = [this] { vaultRename(); };
+    vaultDelBtn.onClick = [this] { vaultDelete(); };
+    vaultOpenBtn.onClick = [this] { Vault::folder().revealToUser(); };
+    vaultRescanBtn.onClick = [this] { vaultRescan(); };
+    vaultRescan();
+
     // ---------------------------------------------------------------- GLOBAL
     setupSlider (chKb1S, 1, 16, 1, 40); setupSlider (chKb2S, 1, 16, 1, 40); setupSlider (chDrumS, 0, 16, 1, 40); setupSlider (rootS, 24, 96, 1, 60);
     rootS.textFromValueFunction = [] (double v) { return gui::noteName ((int) v); };
@@ -882,8 +903,97 @@ void ESXEditor::chooseSample()
                               if (f.existsAsFile() && ! proc.loadUserSample (part, f))
                                   juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Load failed",
                                                                           "Could not read " + f.getFileName());
+                              vaultRescan();
                               refreshAll (true);
                           });
+}
+
+//==============================================================================
+void ESXEditor::VaultModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    if (row < 0 || row >= ed.vaultShown.size()) return;
+    const auto f = ed.vaultShown[row];
+    if (selected) { g.setColour (gui::orange.withAlpha (0.35f)); g.fillRect (0, 0, w, h); }
+    g.setColour (gui::textCol);
+    g.setFont (sans (13.0f));
+    g.drawText (f.getFileNameWithoutExtension(), 8, 0, w - 90, h, juce::Justification::centredLeft, true);
+    g.setColour (gui::dim);
+    g.setFont (sans (11.0f));
+    g.drawText (juce::File::descriptionOfSizeInBytes (f.getSize()), w - 84, 0, 78, h, juce::Justification::centredRight);
+}
+
+juce::File ESXEditor::vaultSelected() const
+{
+    const int r = vaultList.getSelectedRow();
+    return r >= 0 && r < vaultShown.size() ? vaultShown[r] : juce::File();
+}
+
+void ESXEditor::vaultRescan()
+{
+    vaultAll = Vault::list();
+    vaultShown.clear();
+    const auto term = vaultSearch.getText().trim();
+    for (auto& f : vaultAll)
+        if (term.isEmpty() || f.getFileName().containsIgnoreCase (term)) vaultShown.add (f);
+    vaultList.updateContent();
+    vaultList.repaint();
+    vaultDelArmed = false;
+    vaultDelBtn.setButtonText ("DELETE");
+    vaultStatus.setText (juce::String (vaultAll.size()) + " FILES  -  " + Vault::folder().getFullPathName(), juce::dontSendNotification);
+}
+
+void ESXEditor::vaultLoad()
+{
+    const auto f = vaultSelected();
+    if (! f.existsAsFile()) { vaultStatus.setText ("SELECT A FILE FIRST", juce::dontSendNotification); return; }
+    const bool ok = proc.loadUserSample (selPart, f);
+    refreshAll (true);
+    vaultStatus.setText (ok ? "LOADED '" + f.getFileNameWithoutExtension() + "' INTO " + juce::String (partNames[selPart])
+                            : "COULD NOT READ " + f.getFileName(), juce::dontSendNotification);
+}
+
+void ESXEditor::vaultAdd()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Add files to the Sound Vault", juce::File(), Vault::audioWildcard());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              int n = 0, bad = 0;
+                              for (auto& f : fc.getResults()) (Vault::add (f).existsAsFile() ? n : bad)++;
+                              vaultRescan();
+                              vaultStatus.setText ("ADDED " + juce::String (n) + " FILE(S)" + (bad ? ", " + juce::String (bad) + " FAILED" : juce::String()),
+                                                   juce::dontSendNotification);
+                          });
+}
+
+void ESXEditor::vaultRename()
+{
+    const auto f = vaultSelected();
+    if (! f.existsAsFile()) return;
+    auto* w = new juce::AlertWindow ("Rename sample", "New name:", juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor ("name", f.getFileNameWithoutExtension());
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, f] (int r)
+    {
+        if (r == 1)
+        {
+            const bool ok = Vault::rename (f, w->getTextEditorContents ("name")).existsAsFile();
+            vaultRescan();
+            vaultStatus.setText (ok ? "RENAMED" : "RENAME FAILED (NAME EXISTS?)", juce::dontSendNotification);
+        }
+        delete w;
+    }), false);
+}
+
+void ESXEditor::vaultDelete()
+{
+    const auto f = vaultSelected();
+    if (! f.existsAsFile()) return;
+    if (! vaultDelArmed) { vaultDelArmed = true; vaultDelBtn.setButtonText ("SURE?"); return; }
+    const bool ok = Vault::remove (f);
+    vaultRescan();
+    vaultStatus.setText (ok ? "DELETED" : "DELETE FAILED", juce::dontSendNotification);
 }
 
 //==============================================================================
@@ -1099,12 +1209,23 @@ void ESXEditor::resized()
     else if (mode == SampleMode)
     {
         sampleLabel.setBounds (362, 160, 100, 20);
-        sampleBox.setBounds (362, 182, 280, 28);
-        loadBtn.setBounds (652, 182, 120, 28);
-        normBtn.setBounds (780, 182, 120, 28);
-        sampleInfo.setBounds (362, 224, 800, 24);
-        sliceLabel.setBounds (362, 280, 120, 20);   sliceBox.setBounds (362, 302, 140, 26);
-        stretchLabel.setBounds (362, 346, 150, 20); stretchS.setBounds (362, 368, 420, 26);
+        sampleBox.setBounds (362, 182, 380, 28);
+        loadBtn.setBounds (362, 220, 120, 28);
+        normBtn.setBounds (490, 220, 120, 28);
+        sampleInfo.setBounds (362, 260, 380, 24);
+        sliceLabel.setBounds (362, 310, 120, 20);   sliceBox.setBounds (362, 332, 140, 26);
+        stretchLabel.setBounds (362, 380, 150, 20); stretchS.setBounds (362, 402, 380, 26);
+
+        vaultTitle.setBounds (770, 156, 140, 20);
+        vaultSearch.setBounds (900, 154, 240, 24);
+        vaultList.setBounds (770, 182, 480, 232);
+        vaultLoadBtn.setBounds (770, 422, 140, 28);
+        vaultAddBtn.setBounds (914, 422, 110, 28);
+        vaultRenBtn.setBounds (1028, 422, 70, 28);
+        vaultDelBtn.setBounds (1102, 422, 70, 28);
+        vaultRescanBtn.setBounds (1176, 422, 74, 28);
+        vaultOpenBtn.setBounds (1146, 154, 104, 24);
+        vaultStatus.setBounds (770, 452, 480, 20);
     }
     else
     {

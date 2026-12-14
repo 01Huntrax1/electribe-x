@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "Vault.h"
 #ifndef ESX_NO_EDITOR
  #include "PluginEditor.h"
 #endif
@@ -238,8 +239,10 @@ bool ESXProcessor::loadUserSample (int part, const juce::File& file)
         const juce::ScopedLock sl (userLock);
         userSamples.push_back (std::move (s));
     }
+    // keep a copy in the Sound Vault so the sample survives the original being moved
+    const auto vaultFile = Vault::add (file);
     userName[part] = raw->name;
-    userPath[part] = file.getFullPathName();
+    userPath[part] = (vaultFile.existsAsFile() ? vaultFile : file).getFullPathName();
     hasUser[(size_t) part].store (true);
     activeSample[part].store (raw);
     return true;

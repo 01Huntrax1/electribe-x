@@ -226,6 +226,31 @@ private:
     juce::Slider stretchS { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::Label sampleLabel { {}, "SAMPLE" }, sliceLabel { {}, "TIME SLICE" }, stretchLabel { {}, "STRETCH STEP" }, sampleInfo;
 
+    // ---- SOUND VAULT (inside SAMPLE mode)
+    struct VaultModel : juce::ListBoxModel
+    {
+        explicit VaultModel (ESXEditor& e) : ed (e) {}
+        int getNumRows() override { return ed.vaultShown.size(); }
+        void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override;
+        void selectedRowsChanged (int) override { ed.vaultStatus.setText ({}, juce::dontSendNotification); }
+        void listBoxItemDoubleClicked (int, const juce::MouseEvent&) override { ed.vaultLoad(); }
+        ESXEditor& ed;
+    };
+    void vaultRescan();
+    void vaultLoad();
+    void vaultAdd();
+    void vaultRename();
+    void vaultDelete();
+    juce::File vaultSelected() const;
+    VaultModel vaultModel { *this };
+    juce::ListBox vaultList { "vault", nullptr };
+    juce::Array<juce::File> vaultAll, vaultShown;
+    juce::TextEditor vaultSearch;
+    juce::TextButton vaultLoadBtn { "LOAD INTO PART" }, vaultAddBtn { "ADD FILES..." }, vaultRenBtn { "RENAME" }, vaultDelBtn { "DELETE" },
+                     vaultOpenBtn { "OPEN FOLDER" }, vaultRescanBtn { "RESCAN" };
+    juce::Label vaultTitle { {}, "SOUND VAULT" }, vaultStatus;
+    bool vaultDelArmed = false;
+
     // ---- GLOBAL
     juce::Slider chKb1S { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight },
                  chKb2S { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight },

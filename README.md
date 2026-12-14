@@ -17,6 +17,12 @@ It is an independent re-creation for learning and music making, not affiliated w
 - **MIDI**: ch 1 -> Keyboard 1, ch 2 -> Keyboard 2, ch 10 (0 = omni) -> drum note map (editable in GLOBAL), program change selects pattern.
 - GUI modes: PATTERN, PART EDIT, STEP EDIT, SONG, SAMPLE, GLOBAL.
 
+## Sound Vault
+
+SAMPLE mode has a Sound Vault (idea taken from the Njohrr plugin): a shared folder `Documents/ElectribeX/Samples`.
+Every file you load into a part is copied there automatically. Add files, search, rename, delete (press twice), RESCAN after
+dropping files in with your file manager, OPEN FOLDER, and load the selected file into the current part (button or double-click).
+
 ## Known deviations from the hardware
 
 - Part parameters are global (plugin parameters), **not stored per pattern**; tempo, swing, effects and motion are per pattern.
