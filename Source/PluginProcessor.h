@@ -61,10 +61,20 @@ public:
     // MIDI configuration
     std::atomic<int> noteMap[esx::NumParts];
     std::atomic<int> midiChKb1 { 1 }, midiChKb2 { 2 }, midiChDrum { 10 };   // drum channel 0 = omni
+    std::atomic<int> midiChSynth[5];                                          // synth 1-5, default channels 3-7
+    std::atomic<bool> midiCcEnabled { true };    // knob -> CC (see ccForParam) on the part's channel
+    static int ccForParam (int mparam) { return 16 + mparam; }                // CC 16..28
+    std::atomic<int> transpose { 0 };            // -24..+24 semitones for keyboard / synth parts
+
+    // pattern set (16 step keys -> pattern) and chain play queue
+    std::atomic<int> patternSet[16];             // pattern index or -1
+    void chainAppend (int pattern);
+    void chainClear();
+    int chainLength() const { return chainCount.load(); }
 
     // arpeggiator (keyboard parts, driven by the on-screen ribbon)
     std::atomic<bool>  arpHeld  { false };
-    std::atomic<int>   arpPart  { 12 };
+    std::atomic<int>   arpPart  { 12 };     // 12/13 keyboard, 16..20 synth
     std::atomic<int>   arpScale { 1 };
     std::atomic<int>   arpRange { 2 };      // octaves 1..3
     std::atomic<float> arpGate  { 0.6f };   // 0..1 of a 1/16 note
@@ -93,7 +103,7 @@ private:
     {
         std::atomic<float>* m[esx::NumMParams];
         std::atomic<float> *ampEg, *roll, *rollType, *fxSel, *fxSend, *reverse, *out, *accentSw, *swingSw, *mute, *solo,
-                           *modType, *modDest, *modSync, *fType, *stretchStep, *sliceN;
+                           *modType, *modDest, *modSync, *fType, *stretchStep, *sliceN, *oscType, *tune;
     };
 
     void parameterChanged (const juce::String& id, float newValue) override;
@@ -109,6 +119,8 @@ private:
     void updateStepRate();
     void applyLanes (int step);
     void arpTick (double stepLen);
+    void handleCc (int channel, int cc, int value);
+    void handleRealtime (const juce::MidiMessage&);
 
     // samples
     std::vector<std::unique_ptr<esx::Sample>> builtin;
@@ -120,7 +132,7 @@ private:
 
     // params
     PartPtrs ptrs[esx::NumParts];
-    std::atomic<float> *hostSyncP, *masterP, *tubeP;
+    std::atomic<float> *hostSyncP, *masterP, *tubeP, *extClockP;
     std::atomic<float> lastNorm[esx::NumParts][esx::NumMParams];
 
     // engine
@@ -145,6 +157,17 @@ private:
     struct PadEvent { int part; float vel; bool on; int note; };
     juce::AbstractFifo padFifo { 64 };
     PadEvent padEvents[64];
+
+    // chain play queue + external MIDI clock
+    std::atomic<int> chainCount { 0 };
+    std::atomic<int> chainQueue[32];
+    int chainRead = 0;
+    int lastDrumPart = 0;
+    bool extRunning = false;
+    double extSamplesSinceTick = 0.0, extTickPeriod = 0.0;
+    int extTickCount = 0;
+    bool extStartPending = false;
+    double extBpmEstimate = 120.0;
 
     // clock
     bool wasRunning = false;

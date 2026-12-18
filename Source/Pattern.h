@@ -75,7 +75,8 @@ struct Pattern
 {
     PartPattern parts[NumParts];
     Lane lanes[NumLanes];
-    std::atomic<uint32_t> accent[4];        // 128 accent bits
+    std::atomic<uint32_t> accent[4];        // 128 accent bits (drum accent part)
+    std::atomic<uint32_t> synAccent[4];     // 128 accent bits (synth accent part)
     std::atomic<int> tempoX10 { 1200 };     // 20.0 .. 300.0
     std::atomic<int> swing { 50 };          // 50 .. 75 %
     std::atomic<int> bars { 1 };            // 1..8
@@ -90,6 +91,12 @@ struct Pattern
     bool isTriplet() const { return beat.load() >= 2; }
 
     bool accented (int step) const { return (accent[step >> 5].load() >> (step & 31)) & 1u; }
+    bool synthAccented (int step) const { return (synAccent[step >> 5].load() >> (step & 31)) & 1u; }
+    void setSynthAccent (int step, bool on)
+    {
+        if (on) synAccent[step >> 5].fetch_or (1u << (step & 31));
+        else    synAccent[step >> 5].fetch_and (~(1u << (step & 31)));
+    }
     void setAccent (int step, bool on)
     {
         if (on) accent[step >> 5].fetch_or (1u << (step & 31));
@@ -101,6 +108,7 @@ struct Pattern
         for (auto& p : parts) p.clear();
         for (auto& l : lanes) l.clear();
         for (auto& a : accent) a.store (0);
+        for (auto& a : synAccent) a.store (0);
         tempoX10.store (1200); swing.store (50); bars.store (1); beat.store (0); lastStep.store (16);
         for (int i = 0; i < NumFx; ++i) { fxType[i].store (defaultFxType[i]); fxA[i].store (defaultFxA[i]); fxB[i].store (defaultFxB[i]); }
         fxChain.store (0);
@@ -110,7 +118,7 @@ struct Pattern
     {
         for (int i = 0; i < NumParts; ++i) parts[i].copyFrom (o.parts[i]);
         for (int i = 0; i < NumLanes; ++i) lanes[i].copyFrom (o.lanes[i]);
-        for (int i = 0; i < 4; ++i) accent[i].store (o.accent[i].load());
+        for (int i = 0; i < 4; ++i) { accent[i].store (o.accent[i].load()); synAccent[i].store (o.synAccent[i].load()); }
         tempoX10.store (o.tempoX10.load()); swing.store (o.swing.load()); bars.store (o.bars.load());
         beat.store (o.beat.load()); lastStep.store (o.lastStep.load());
         for (int i = 0; i < NumFx; ++i) { fxType[i].store (o.fxType[i].load()); fxA[i].store (o.fxA[i].load()); fxB[i].store (o.fxB[i].load()); }
@@ -122,6 +130,7 @@ struct Pattern
         for (auto& p : parts) if (! p.isEmpty()) return false;
         for (auto& l : lanes) if (l.part.load() >= 0) return false;
         for (auto& a : accent) if (a.load() != 0) return false;
+        for (auto& a : synAccent) if (a.load() != 0) return false;
         if (tempoX10.load() != 1200 || swing.load() != 50 || bars.load() != 1 || beat.load() != 0 || lastStep.load() != 16 || fxChain.load() != 0)
             return false;
         for (int i = 0; i < NumFx; ++i)

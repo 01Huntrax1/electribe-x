@@ -3,6 +3,7 @@
 #include <algorithm>
 #include "SampleBank.h"
 #include "Parameters.h"
+#include "Synth.h"
 
 namespace esx
 {
@@ -42,6 +43,7 @@ struct Voice
         float egSeconds = 0.5f;
         int gateSamples = -1;
         double sr = 44100.0;
+        int synType = -1;              // >= 0: synth oscillator instead of sample playback
     };
 
     static constexpr int grainLen = 2048;
@@ -57,10 +59,17 @@ struct Voice
     int gateRemaining = -1;
     float ic1 = 0.0f, ic2 = 0.0f;
     bool attacking = false;
+    int synType = -1;
+    float edit1 = 0.0f, edit2 = 64.0f, drive = 0.0f;
+    double sampleRate = 44100.0;
+    SynthOsc osc;
 
     void start (const StartArgs& a)
     {
         s = a.s;
+        synType = a.synType;
+        sampleRate = a.sr;
+        if (synType >= 0) osc.reset();
         regionStart = a.regionStart;
         regionEnd = a.regionEnd;
         reversed = a.reverse;
@@ -112,6 +121,7 @@ struct Voice
     float generate (double ratio)
     {
         float y = 0.0f;
+        if (synType >= 0 && synType < 13) return osc.tick (synType, ratio, edit1, edit2, sampleRate);
         if (stretch)
         {
             for (int g = 0; g < 2; ++g)
@@ -144,6 +154,8 @@ struct Voice
     {
         if (! active) return 0.0f;
         float y = generate (ratio);
+        if (synType == 13)
+            y = osc.combProcess (y, edit1 / 127.0f * 0.96f, SynthOsc::combFreq (edit2), sampleRate) * 0.7f;
 
         if (attacking)       { env += attackInc; if (env >= 1.0f) { env = 1.0f; attacking = false; } }
         else if (releasing)  env *= relCoef;
@@ -153,6 +165,7 @@ struct Voice
         if (gateRemaining >= 0 && --gateRemaining < 0) { releasing = true; gateRemaining = -1; }
 
         y *= env * vel;
+        if (drive > 0.001f) y = std::tanh (y * (1.0f + drive * 6.0f)) / (1.0f + drive * 1.5f);
         if (! f.bypass) y = runFilter (f, y, ic1, ic2);
 
         if (fading)

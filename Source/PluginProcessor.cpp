@@ -10,11 +10,15 @@ namespace
 {
 const std::vector<std::vector<int>>& scaleTable()
 {
+    // same order as arpScales (31 scales of the EMX-1 / ESX-1 arpeggiator)
     static const std::vector<std::vector<int>> t = {
         { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 }, { 0, 2, 4, 5, 7, 9, 11 }, { 0, 2, 3, 5, 7, 9, 10 }, { 0, 1, 3, 5, 7, 8, 10 },
         { 0, 2, 4, 6, 7, 9, 11 }, { 0, 2, 4, 5, 7, 9, 10 }, { 0, 2, 3, 5, 7, 8, 10 }, { 0, 1, 3, 5, 6, 8, 10 },
-        { 0, 2, 3, 5, 7, 8, 11 }, { 0, 2, 3, 5, 7, 9, 11 }, { 0, 2, 4, 7, 9 }, { 0, 3, 5, 7, 10 }, { 0, 3, 5, 6, 7, 10 },
-        { 0, 2, 4, 6, 8, 10 }, { 0, 2, 3, 5, 6, 8, 9, 11 }, { 0, 1, 5, 7, 8 }, { 0, 2, 4, 5, 6, 8, 10 }, { 0 } };
+        { 0, 2, 3, 4, 7, 9 }, { 0, 3, 5, 6, 7, 10 }, { 0, 2, 3, 5, 6, 8, 9, 11 }, { 0, 1, 3, 4, 6, 7, 9, 10 },
+        { 0, 2, 4, 7, 9 }, { 0, 3, 5, 7, 10 }, { 0, 1, 4, 5, 7, 8, 11 }, { 0, 1, 4, 6, 7, 9, 11 }, { 0, 1, 3, 6, 7, 8, 11 },
+        { 0, 1, 4, 5, 7, 8, 10 }, { 0, 2, 3, 6, 7, 8, 11 }, { 0, 2, 4, 5, 6, 8, 10 }, { 0, 2, 5, 7, 10 }, { 0, 2, 3, 5, 7, 9, 11 },
+        { 0, 1, 3, 7, 8 }, { 0, 1, 5, 7, 8 }, { 0, 4, 5, 7, 11 }, { 0, 2, 4, 6, 8, 10 },
+        { 0, 3, 6, 9 }, { 0, 4, 8 }, { 0, 5, 10 }, { 0, 7 }, { 0 } };
     return t;
 }
 }
@@ -43,6 +47,7 @@ ESXProcessor::ESXProcessor()
         q.mute = get (pid (p, "mute"));        q.solo = get (pid (p, "solo"));       q.modType = get (pid (p, "mod_type"));
         q.modDest = get (pid (p, "mod_dest")); q.modSync = get (pid (p, "mod_sync")); q.fType = get (pid (p, "f_type"));
         q.stretchStep = get (pid (p, "stretch_step")); q.sliceN = get (pid (p, "slice_n"));
+        q.oscType = get (pid (p, "osc_type")); q.tune = get (pid (p, "tune"));
 
         const int sampleIdx = (int) *get (pid (p, "sample"));
         activeSample[p].store (builtin[(size_t) juce::jlimit (0, (int) builtin.size() - 1, sampleIdx)].get());
@@ -59,6 +64,10 @@ ESXProcessor::ESXProcessor()
         apvts.addParameterListener (pid (p, "sample"), this);
     }
 
+    for (int i = 0; i < 5; ++i) midiChSynth[i].store (3 + i);
+    for (auto& x : patternSet) x.store (-1);
+    for (auto& x : chainQueue) x.store (0);
+    extClockP = get ("extclock");
     hostSyncP = get ("hostsync"); masterP = get ("master"); tubeP = get ("tube");
 
     for (int s = 0; s < NumSongs; ++s)
@@ -194,7 +203,12 @@ void ESXProcessor::recordFxMotion (int fx_, int ab, int value)
 juce::String ESXProcessor::getPartSampleName (int part) const
 {
     if (partTypes[part] == AudioIn) return "AUDIO IN";
-    if (partTypes[part] == Accent) return "ACCENT";
+    if (partTypes[part] == Accent) return part == synthAccentPart ? "SYN ACCENT" : "ACCENT";
+    if (partTypes[part] == Synth)
+    {
+        const int t = juce::jlimit (0, oscTypes.size() - 1, (int) apvts.getRawParameterValue (pid (part, "osc_type"))->load());
+        if (t != 13) return oscTypes[t].toUpperCase();
+    }
     if (hasUser[(size_t) part].load()) return userName[part];
     const int idx = juce::jlimit (0, (int) builtin.size() - 1, (int) apvts.getRawParameterValue (pid (part, "sample"))->load());
     return builtin[(size_t) idx]->name;
@@ -354,6 +368,7 @@ void ESXProcessor::firePart (int p, float vel, int gateSamples, int note, bool t
     auto& q = ptrs[p];
     auto& P = parts[p];
     juce::ignoreUnused (step);
+    if (type == Drum || type == Slice) lastDrumPart = p;
 
     if (const int ex = exclusivePartner[p]; ex >= 0) parts[ex].cur.release();
 
@@ -401,17 +416,20 @@ void ESXProcessor::firePart (int p, float vel, int gateSamples, int note, bool t
             break;
         }
         case Keyboard:
+        case Synth:
         {
             a.loop = true;
-            P.note = note;
+            if (type == Synth) a.synType = juce::jlimit (0, 13, (int) q.oscType->load());
+            P.note = note;                                   // raw note (roll re-fires through here and re-applies transpose)
+            const int tnote = juce::jlimit (0, 127, note + transpose.load());
             const float glide = juce::jmax (0.0f, target[p][MPitch]) / 63.0f;
-            if (P.cur.active && ! P.cur.releasing && glide > 0.02f)
+            if (P.cur.active && ! P.cur.releasing && glide > 0.02f && ! P.rollRemaining)
             {
-                P.targetNote = (float) (note - 60);    // legato: glide to the new note
+                P.targetNote = (float) (tnote - 60);    // legato: glide to the new note
                 P.cur.gateRemaining = gateSamples;
                 return;
             }
-            P.noteSemis = P.targetNote = (float) (note - 60);
+            P.noteSemis = P.targetNote = (float) (tnote - 60);
             break;
         }
         default: break;
@@ -433,7 +451,7 @@ void ESXProcessor::handlePad (int part, float vel, bool on, int note)
     if (part < 0 || part >= NumParts) return;
     if (on)
     {
-        if (note < 0) note = part == 12 || part == 13 ? 60 : defaultNote[part];
+        if (note < 0) note = isNotePart (part) ? 60 : defaultNote[part];
         firePart (part, juce::jlimit (0.05f, 1.0f, vel), -1, note, false, 0);
         partFlash[part].store (1.0f);
         if (recording.load()) recordStep (part, juce::jlimit (1, 127, (int) (vel * 127.0f)), note);
@@ -457,6 +475,41 @@ void ESXProcessor::recordStep (int part, int vel, int note)
     pp.steps[idx].store (packStep (sd));
 }
 
+void ESXProcessor::handleCc (int ch, int cc, int value)
+{
+    if (! midiCcEnabled.load() || cc < ccForParam (0) || cc >= ccForParam (NumMParams)) return;
+    int part = -1;
+    if (ch == midiChKb1.load()) part = 12;
+    else if (ch == midiChKb2.load()) part = 13;
+    else
+    {
+        for (int k = 0; k < 5 && part < 0; ++k) if (ch == midiChSynth[k].load()) part = firstSynthPart + k;
+        if (part < 0 && (midiChDrum.load() == 0 || ch == midiChDrum.load())) part = lastDrumPart;
+    }
+    if (part < 0) return;
+    const int m = cc - ccForParam (0);
+    if (auto* prm = apvts.getParameter (pid (part, mKeys[m])))
+        prm->setValueNotifyingHost ((float) value / 127.0f);
+}
+
+/** System real-time messages: tempo follows an external MIDI clock, FA/FB/FC control the transport. */
+void ESXProcessor::handleRealtime (const juce::MidiMessage& m)
+{
+    if (! (extClockP->load() > 0.5f)) return;
+    if (m.isMidiClock())
+    {
+        if (extSamplesSinceTick > 0.0 && extSamplesSinceTick < sr * 0.25)    // ignore the interval before the first tick
+        {
+            extTickPeriod = extTickPeriod <= 0.0 ? extSamplesSinceTick : extTickPeriod * 0.9 + extSamplesSinceTick * 0.1;
+            extBpmEstimate = juce::jlimit (20.0, 300.0, 60.0 * sr / (extTickPeriod * 24.0));
+        }
+        extSamplesSinceTick = 0.0;
+        ++extTickCount;
+    }
+    else if (m.isMidiStart() || m.isMidiContinue()) { internalPlay.store (true); extTickCount = 0; }
+    else if (m.isMidiStop())                        { internalPlay.store (false); }
+}
+
 void ESXProcessor::handleMidi (const juce::MidiMessage& m)
 {
     if (m.isNoteOnOrOff())
@@ -466,11 +519,18 @@ void ESXProcessor::handleMidi (const juce::MidiMessage& m)
         int part = -1;
         if (ch == midiChKb1.load()) part = 12;
         else if (ch == midiChKb2.load()) part = 13;
-        else if (midiChDrum.load() == 0 || ch == midiChDrum.load())
-            for (int p = 0; p < NumParts; ++p)
-                if (noteMap[p].load() == note) { part = p; break; }
+        else
+        {
+            for (int k = 0; k < 5 && part < 0; ++k)
+                if (ch == midiChSynth[k].load()) part = firstSynthPart + k;
+            if (part < 0 && (midiChDrum.load() == 0 || ch == midiChDrum.load()))
+                for (int p = 0; p < NumParts; ++p)
+                    if (! isNotePart (p) && partTypes[p] != Accent && noteMap[p].load() == note) { part = p; break; }
+        }
         if (part >= 0) handlePad (part, m.getFloatVelocity(), on, note);
     }
+    else if (m.isController())
+        handleCc (m.getChannel(), m.getControllerNumber(), m.getControllerValue());
     else if (m.isProgramChange())
         requestPattern (m.getProgramChangeNumber() % NumPatterns);
     else if (m.isAllNotesOff() || m.isAllSoundOff())
@@ -493,12 +553,28 @@ void ESXProcessor::patternWrap()
         currentPattern.store (juce::jlimit (0, NumPatterns - 1, songPattern[song][songPos].load()));
         songPosDisplay.store (songPos);
     }
+    else if (chainCount.load() > 0)
+    {
+        currentPattern.store (juce::jlimit (0, NumPatterns - 1, chainQueue[chainRead].load()));
+        if (++chainRead >= chainCount.load()) { chainCount.store (0); chainRead = 0; }
+        requestedPattern.store (-1);
+    }
     else
     {
         const int r = requestedPattern.exchange (-1);
         if (r >= 0) currentPattern.store (r);
     }
 }
+
+void ESXProcessor::chainAppend (int pattern)
+{
+    const int n = chainCount.load();
+    if (n >= 32) return;
+    chainQueue[n].store (juce::jlimit (0, NumPatterns - 1, pattern));
+    chainCount.store (n + 1);
+}
+
+void ESXProcessor::chainClear() { chainCount.store (0); chainRead = 0; }
 
 void ESXProcessor::onStep()
 {
@@ -521,6 +597,7 @@ void ESXProcessor::onStep()
     const double swingFrac = (double) juce::jlimit (50, 75, pat->swing.load()) / 100.0;
     const bool tri = pat->isTriplet();
     const float accentBoost = 1.0f + target[accentPart][MLevel] / 127.0f * 0.6f;
+    const float synAccentBoost = 1.0f + target[synthAccentPart][MLevel] / 127.0f * 0.6f;
 
     for (int p = 0; p < NumParts; ++p)
     {
@@ -531,11 +608,15 @@ void ESXProcessor::onStep()
         auto& q = ptrs[p];
         auto& P = parts[p];
         float vel = (float) sd.vel / 127.0f;
-        if (q.accentSw->load() > 0.5f && pat->accented (s)) vel *= accentBoost;
+        if (q.accentSw->load() > 0.5f)
+        {
+            if (partTypes[p] == Synth) { if (pat->synthAccented (s)) vel *= synAccentBoost; }
+            else if (pat->accented (s)) vel *= accentBoost;
+        }
 
         int gate = -1;
         if (sd.gate > 0) gate = juce::jmax (8, (int) ((double) sd.gate * 0.25 * stepLenSamples));
-        else if (partTypes[p] == Keyboard) gate = juce::jmax (8, (int) (stepLenSamples * 0.95));
+        else if (isNotePart (p)) gate = juce::jmax (8, (int) (stepLenSamples * 0.95));
 
         int delay = 0;
         if (q.swingSw->load() > 0.5f && ! tri && (s & 1))
@@ -605,7 +686,8 @@ void ESXProcessor::arpTick (double stepLen16)
     const int count = (int) sc.size() * octs;
     const int idx = arpIndex++ % count;
     const int note = arpRoot.load() + sc[(size_t) (idx % (int) sc.size())] + 12 * (idx / (int) sc.size());
-    const int part = juce::jlimit (12, 13, arpPart.load());
+    int part = arpPart.load();
+    if (part < 0 || part >= NumParts || ! isNotePart (part)) part = 12;
     firePart (part, 0.8f, juce::jmax (16, (int) (stepLen16 * arpGate.load())), juce::jlimit (0, 127, note), false, 0);
     partFlash[part].store (1.0f);
 }
@@ -655,7 +737,8 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
     const bool running = followHost || internalPlay.load();
     {
         const auto& pat = bank[(size_t) currentPattern.load()];
-        bpm = (followHost && haveBpm) ? hostBpm : (double) pat.tempoX10.load() / 10.0;
+        const bool extOn = extClockP->load() > 0.5f && extTickPeriod > 0.0;
+        bpm = (followHost && haveBpm) ? hostBpm : (extOn ? extBpmEstimate : (double) pat.tempoX10.load() / 10.0);
     }
     currentBpm.store (bpm);
     updateStepRate();
@@ -707,8 +790,11 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
 
     for (int i = 0; i < n; ++i)
     {
+        extSamplesSinceTick += 1.0;
+        if (extSamplesSinceTick > sr) extTickPeriod = 0.0;     // clock stopped
         while (midiIt != midi.end() && (*midiIt).samplePosition <= i)
         {
+            handleRealtime ((*midiIt).getMessage());
             handleMidi ((*midiIt).getMessage());
             ++midiIt;
         }
@@ -760,7 +846,8 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
             P.audGain += ((audible[p] ? 1.0f : 0.0f) - P.audGain) * 0.01f;
 
             // ---- modulation
-            float pitchSemis = type == Keyboard ? 0.0f : P.sm[MPitch] * (24.0f / 63.0f);
+            float pitchSemis = isNotePart (p) ? 0.0f : P.sm[MPitch] * (24.0f / 63.0f);
+            float e1v = P.sm[MEdit1], e2v = P.sm[MEdit2];
             float cutV = P.sm[MCutoff], lvl = P.sm[MLevel] / 127.0f * 0.6f, pan = P.sm[MPan] / 63.0f;
             const float depth = P.sm[MModDepth] / 63.0f;
             if (std::abs (depth) > 0.001f)
@@ -789,6 +876,8 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
                     case 0:  pitchSemis += mv * 12.0f; break;
                     case 1:  cutV += mv * 63.0f; break;
                     case 2:  lvl *= juce::jmax (0.0f, 1.0f + 0.5f * mv); break;
+                    case 4:  e1v += mv * 63.0f; break;
+                    case 5:  e2v += mv * 63.0f; break;
                     default: pan += mv; break;
                 }
             }
@@ -817,7 +906,7 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
             }
             else
             {
-                if (type == Keyboard)
+                if (isNotePart (p))
                 {
                     const float glide = juce::jmax (0.0f, P.sm[MPitch]) / 63.0f;
                     const float coef = glide > 0.02f ? 1.0f - std::exp (-1.0f / ((0.002f + glide * 0.5f) * (float) sr)) : 1.0f;
@@ -826,12 +915,24 @@ void ESXProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuf
                 }
                 if (P.cur.active)
                 {
-                    const double r = P.cur.s->sampleRate / sr * std::exp2 ((double) (pitchSemis + (type == Keyboard ? P.cur.s->tuneCents / 100.0f : 0.0f)) / 12.0);
+                    double r;
+                    if (type == Synth)
+                    {
+                        P.cur.edit1 = juce::jlimit (0.0f, 127.0f, e1v);
+                        P.cur.edit2 = juce::jlimit (0.0f, 127.0f, e2v);
+                        P.cur.drive = P.sm[MDrive] / 127.0f;
+                        const double semis = (double) pitchSemis + (double) q.tune->load() / 100.0;
+                        r = P.cur.synType == 13 ? P.cur.s->sampleRate / sr * std::exp2 ((semis + P.cur.s->tuneCents / 100.0) / 12.0)
+                                                : 261.6256 / sr * std::exp2 (semis / 12.0);
+                    }
+                    else
+                        r = P.cur.s->sampleRate / sr * std::exp2 ((double) (pitchSemis + (type == Keyboard ? P.cur.s->tuneCents / 100.0f : 0.0f)) / 12.0);
                     y += P.cur.process (r, fc);
                 }
                 if (P.old.active)
                 {
-                    const double r = P.old.s->sampleRate / sr * std::exp2 ((double) pitchSemis / 12.0);
+                    const double r = P.old.synType >= 0 && P.old.synType < 13 ? 261.6256 / sr * std::exp2 ((double) pitchSemis / 12.0)
+                                                                              : P.old.s->sampleRate / sr * std::exp2 ((double) pitchSemis / 12.0);
                     y += P.old.process (r, fc);
                 }
             }
@@ -912,7 +1013,7 @@ namespace
 {
 void writePatterns (juce::MemoryOutputStream& mo, const Pattern* bank)
 {
-    mo.writeInt (2);   // version
+    mo.writeInt (3);   // version (3: 22 parts + synth accent)
     for (int i = 0; i < NumPatterns; ++i)
     {
         const auto& pat = bank[i];
@@ -932,6 +1033,7 @@ void writePatterns (juce::MemoryOutputStream& mo, const Pattern* bank)
             mo.writeByte ((char) pat.fxB[k].load());
         }
         for (auto& a : pat.accent) mo.writeInt ((int) a.load());
+        for (auto& a : pat.synAccent) mo.writeInt ((int) a.load());
         for (const auto& pp : pat.parts)
         {
             mo.writeByte (pp.isEmpty() ? 0 : 1);
@@ -954,7 +1056,9 @@ void writePatterns (juce::MemoryOutputStream& mo, const Pattern* bank)
 
 void readPatterns (juce::MemoryInputStream& mi, Pattern* bank)
 {
-    if (mi.readInt() != 2) return;
+    const int version = mi.readInt();
+    if (version != 2 && version != 3) return;
+    const int nParts = version == 2 ? 16 : NumParts;
     for (int i = 0; i < NumPatterns && ! mi.isExhausted(); ++i)
     {
         auto& pat = bank[i];
@@ -973,8 +1077,10 @@ void readPatterns (juce::MemoryInputStream& mi, Pattern* bank)
             pat.fxB[k].store (juce::jlimit (0, 127, (int) mi.readByte()));
         }
         for (auto& a : pat.accent) a.store ((uint32_t) mi.readInt());
-        for (auto& pp : pat.parts)
+        if (version >= 3) for (auto& a : pat.synAccent) a.store ((uint32_t) mi.readInt());
+        for (int pi = 0; pi < nParts; ++pi)
         {
+            auto& pp = pat.parts[pi];
             if (mi.readByte() == 0) continue;
             for (auto& s : pp.steps) s.store ((uint32_t) mi.readInt());
         }
@@ -1016,7 +1122,16 @@ void ESXProcessor::getStateInformation (juce::MemoryBlock& dest)
     juce::String notes;
     for (auto& n : noteMap) notes << n.load() << ",";
     state.setProperty ("noteMap", notes, nullptr);
-    state.setProperty ("midiCh", juce::String (midiChKb1.load()) + "," + juce::String (midiChKb2.load()) + "," + juce::String (midiChDrum.load()), nullptr);
+    {
+        juce::String ch = juce::String (midiChKb1.load()) + "," + juce::String (midiChKb2.load()) + "," + juce::String (midiChDrum.load());
+        for (auto& c : midiChSynth) ch << "," << c.load();
+        state.setProperty ("midiCh", ch, nullptr);
+        state.setProperty ("transpose", transpose.load(), nullptr);
+        state.setProperty ("midiCc", midiCcEnabled.load(), nullptr);
+        juce::String ps;
+        for (auto& x : patternSet) ps << x.load() << ",";
+        state.setProperty ("patternSet", ps, nullptr);
+    }
 
     for (int p = 0; p < NumParts; ++p)
         if (hasUser[(size_t) p].load() && userPath[p].isNotEmpty())
@@ -1065,7 +1180,14 @@ void ESXProcessor::setStateInformation (const void* data, int size)
     for (int p = 0; p < NumParts && p < notes.size(); ++p)
         if (notes[p].isNotEmpty()) noteMap[p].store (juce::jlimit (0, 127, notes[p].getIntValue()));
     auto ch = juce::StringArray::fromTokens (vt.getProperty ("midiCh").toString(), ",", "");
-    if (ch.size() == 3) { midiChKb1.store (ch[0].getIntValue()); midiChKb2.store (ch[1].getIntValue()); midiChDrum.store (ch[2].getIntValue()); }
+    if (ch.size() >= 3) { midiChKb1.store (ch[0].getIntValue()); midiChKb2.store (ch[1].getIntValue()); midiChDrum.store (ch[2].getIntValue()); }
+    for (int k = 0; k < 5 && ch.size() >= 8; ++k) midiChSynth[k].store (juce::jlimit (1, 16, ch[3 + k].getIntValue()));
+    transpose.store (juce::jlimit (-24, 24, (int) vt.getProperty ("transpose", 0)));
+    midiCcEnabled.store ((bool) vt.getProperty ("midiCc", true));
+    {
+        auto ps = juce::StringArray::fromTokens (vt.getProperty ("patternSet").toString(), ",", "");
+        for (int k = 0; k < 16; ++k) patternSet[k].store (k < ps.size() && ps[k].isNotEmpty() ? juce::jlimit (-1, NumPatterns - 1, ps[k].getIntValue()) : -1);
+    }
 
     for (int p = 0; p < NumParts; ++p)
     {

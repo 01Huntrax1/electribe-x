@@ -222,6 +222,98 @@ int main (int argc, char** argv)
     }
     CHECK (q.bank[0].accented (0) && q.bank[0].accented (8), "accent steps survive state round trip");
 
+
+    // ---- EMX-1 additions ---------------------------------------------------------------------
+    {
+        // every synth oscillator type produces finite, audible, bounded audio on MIDI channel 3
+        bool allOk = true;
+        for (int t = 0; t < 14 && allOk; ++t)
+        {
+            p.apvts.getParameter (esx::pid (16, "osc_type"))->setValueNotifyingHost ((float) t / 13.0f);
+            p.apvts.getParameter (esx::pid (16, "amp_eg"))->setValueNotifyingHost (1.0f);
+            juce::MidiBuffer mb; mb.addEvent (juce::MidiMessage::noteOn (3, 57, (juce::uint8) 110), 5);
+            auto o = render (p, 22050, 512, &mb);
+            const float r = rms (o, 4410, 8000), pk = o.getMagnitude (0, o.getNumSamples());
+            if (! (finite (o) && r > 0.003f && pk < 1.5f)) { std::printf("      osc %d: rms=%.4f peak=%.3f\n", t, r, pk); allOk = false; }
+            juce::MidiBuffer off; off.addEvent (juce::MidiMessage::noteOff (3, 57), 0);
+            render (p, 4410, 512, &off);
+            stopAndFlush (p, sr);
+        }
+        CHECK (allOk, "all 14 synth oscillator types play (MIDI ch3 -> Synth 1)");
+
+        // pitch accuracy + transpose: Wave Form (sine) at note 60 is ~261.6 Hz, +12 doubles it
+        auto crossings = [] (const juce::AudioBuffer<float>& b, int from, int len)
+        {
+            int c = 0; for (int i = from + 1; i < from + len; ++i) if ((b.getSample (0, i - 1) < 0) != (b.getSample (0, i) < 0)) ++c; return c;
+        };
+        p.apvts.getParameter (esx::pid (16, "osc_type"))->setValueNotifyingHost (0.0f);
+        p.apvts.getParameter (esx::pid (16, "edit1"))->setValueNotifyingHost (0.0f);     // pure sine
+        juce::MidiBuffer a; a.addEvent (juce::MidiMessage::noteOn (3, 60, (juce::uint8) 110), 0);
+        auto medianCrossings = [&] (const juce::AudioBuffer<float>& b)
+        {
+            std::vector<int> v;
+            for (int w = 0; w < 8; ++w) v.push_back (crossings (b, 1000 + w * 2500, 2500));
+            std::sort (v.begin(), v.end());
+            return v[v.size() / 2];
+        };
+        auto o1 = render (p, 22050, 512, &a);
+        const int c1 = medianCrossings (o1);
+        stopAndFlush (p, sr);
+        p.transpose.store (12);
+        auto o2 = render (p, 22050, 512, &a);
+        const int c2 = medianCrossings (o2);
+        p.transpose.store (0);
+        stopAndFlush (p, sr);
+        std::printf("      zero crossings per 2500 samples: %d -> %d\n", c1, c2);
+        CHECK (std::abs (c1 - 30) <= 2, "synth note 60 is about 261.6 Hz");
+        CHECK (std::abs (c2 - 2 * c1) <= 3, "transpose +12 doubles the pitch");
+
+        // knob -> CC on the synth channel moves the parameter
+        juce::MidiBuffer cc; cc.addEvent (juce::MidiMessage::controllerEvent (3, 16 + esx::MCutoff, 64), 0);
+        render (p, 512, 512, &cc);
+        const float cut = p.apvts.getRawParameterValue (esx::pid (16, "cutoff"))->load();
+        CHECK (cut > 60.0f && cut < 68.0f, "CC 23 on channel 3 sets Synth 1 cutoff");
+
+        // chain play: queued patterns are played once, in order, at the pattern boundaries
+        p.requestPattern (0);
+        p.chainAppend (4); p.chainAppend (5);
+        p.internalPlay.store (true);
+        render (p, (int) (sr * 14.0), 512);
+        CHECK (p.chainLength() == 0 && p.currentPattern.load() == 5, "chain play runs through its queue and stays on the last pattern");
+        stopAndFlush (p, sr);
+
+        // external MIDI clock: tempo follows 150 BPM, Start starts the transport
+        p.apvts.getParameter ("extclock")->setValueNotifyingHost (1.0f);
+        p.apvts.getParameter ("hostsync")->setValueNotifyingHost (0.0f);
+        juce::MidiBuffer clk;
+        clk.addEvent (juce::MidiMessage::midiStart(), 0);
+        for (int k = 1; k <= 30; ++k) clk.addEvent (juce::MidiMessage::midiClock(), k * 735);
+        render (p, 24000, 24000, &clk);
+        render (p, 1024, 512);          // tempo / transport changes apply from the next block
+        std::printf("      bpm=%.2f playing=%d\n", p.currentBpm.load(), (int) p.isPlaying.load());
+        CHECK (std::abs (p.currentBpm.load() - 150.0) < 2.0 && p.isPlaying.load(), "external clock sets tempo and MIDI Start runs the transport");
+        juce::MidiBuffer stp; stp.addEvent (juce::MidiMessage::midiStop(), 0);
+        render (p, 512, 512, &stp);
+        render (p, 512, 512);
+        CHECK (! p.isPlaying.load(), "MIDI Stop halts the transport");
+        p.apvts.getParameter ("extclock")->setValueNotifyingHost (0.0f);
+        p.apvts.getParameter ("hostsync")->setValueNotifyingHost (1.0f);
+        stopAndFlush (p, sr);
+
+        // state: synth steps, synth accent, transpose and pattern set survive a round trip
+        ESXProcessor a1, b1;
+        a1.setPlayConfigDetails (0, 2, sr, 512); a1.prepareToPlay (sr, 512);
+        b1.setPlayConfigDetails (0, 2, sr, 512); b1.prepareToPlay (sr, 512);
+        { esx::StepData sd; sd.on = true; sd.note = 64; sd.vel = 99; a1.bank[7].parts[18].steps[3].store (esx::packStep (sd)); }
+        a1.bank[7].setSynthAccent (2, true);
+        a1.transpose.store (-5); a1.patternSet[3].store (42);
+        juce::MemoryBlock mbk; a1.getStateInformation (mbk);
+        b1.setStateInformation (mbk.getData(), (int) mbk.getSize());
+        CHECK (esx::unpackStep (b1.bank[7].parts[18].steps[3].load()).on && b1.bank[7].synthAccented (2) && ! b1.bank[7].accented (2),
+               "synth steps and synth accent survive a state round trip");
+        CHECK (b1.transpose.load() == -5 && b1.patternSet[3].load() == 42, "transpose and pattern set survive a state round trip");
+    }
+
     std::printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

@@ -21,6 +21,6 @@ namespace SampleBank
     std::unique_ptr<Sample> generate (int index);
 
     /** Default sample per part (index into names()). */
-    inline constexpr int defaultSample[16] = { 1, 0, 3, 6, 7, 8, 9, 11, 13, 32, 33, 34, 35, 37, 0, 0 };
+    inline constexpr int defaultSample[22] = { 1, 0, 3, 6, 7, 8, 9, 11, 13, 32, 33, 34, 35, 37, 0, 0, 32, 32, 32, 32, 32, 0 };
 }
 }
