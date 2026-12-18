@@ -44,10 +44,10 @@ static void stopAndFlush (ESXProcessor& p, double sr)
 }
 
 #ifdef ESX_TEST_EDITOR
-static void snapshot (ESXProcessor& p, const juce::File& out, int mode)
+static void snapshot (ESXProcessor& p, const juce::File& out, int mode, int part = 0)
 {
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
-    if (auto* e = dynamic_cast<ESXEditor*> (ed.get())) e->debugSetMode (mode);
+    if (auto* e = dynamic_cast<ESXEditor*> (ed.get())) { e->debugSelectPart (part); e->debugSetMode (mode); }
     p.internalPlay.store (true);
     juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer m;
     for (int i = 0; i < 60; ++i) p.processBlock (buf, m);
@@ -70,7 +70,7 @@ int main (int argc, char** argv)
     if (argc > 2 && juce::String (argv[1]) == "--snapshot")
     {
         ESXProcessor sp; sp.setPlayConfigDetails (0, 2, sr, 512); sp.prepareToPlay (sr, 512);
-        snapshot (sp, juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0);
+        snapshot (sp, juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 0, argc > 4 ? juce::String (argv[4]).getIntValue() : 0);
         return 0;
     }
 #else
